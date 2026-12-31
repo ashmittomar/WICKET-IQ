@@ -1,27 +1,21 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="theme-color" content="#10110f">
-    <meta name="description" content="WICKET-IQ — AI-powered IPL match prediction and cricket intelligence.">
+    <meta name="description" content="WICKET-IQ — AI-powered cricket analytics and prediction intelligence across IPL, T20I, BBL and WPL.">
 
     <title>WICKET-IQ — Decode The Game</title>
 
-    <!-- Favicon -->
     <link rel="icon" type="image/png"
           href="{{ url_for('static', filename='images/favicon.png') }}?v=3">
 
-    <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@400;500;600;700;800;900&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 
-    <!-- Main CSS -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-
-    <!-- Main JavaScript -->
     <script src="{{ url_for('static', filename='js/dashboard.js') }}" defer></script>
 </head>
 
@@ -29,57 +23,43 @@
 
 <div class="site-shell">
 
-    <!-- =========================================
-         HEADER / NAVIGATION
-    ========================================== -->
-
     <header class="site-header">
 
-        <a href="#" class="brand" data-page="home" aria-label="WICKET-IQ home">
+        <a href="#" class="brand" data-page="home">
             <span class="brand-mark">W<span>·</span>I</span>
             <span class="brand-name">WICKET<span>-IQ</span></span>
         </a>
 
         <nav class="main-nav" id="main-nav" aria-label="Main navigation">
             <a href="#" class="nav-link active" data-page="home">Home</a>
-            <a href="#" class="nav-link" data-page="prediction">Match Prediction</a>
+            <a href="#" class="nav-link" data-page="ipl">IPL</a>
+            <a href="#" class="nav-link" data-page="t20i">T20I</a>
+            <a href="#" class="nav-link" data-page="bbl">BBL</a>
+            <a href="#" class="nav-link" data-page="wpl">WPL</a>
         </nav>
 
         <div class="header-actions">
-
             <span class="header-status">
                 <span class="status-dot"></span>
-                PREDICTION SYSTEM
+                <span id="system-status">AI SYSTEM</span>
             </span>
 
-            <button class="menu-toggle"
-                    id="menu-toggle"
+            <button class="menu-toggle" id="menu-toggle"
                     aria-label="Toggle navigation"
                     aria-expanded="false">
-
                 <span></span>
                 <span></span>
-
             </button>
-
         </div>
 
     </header>
 
 
-    <!-- =========================================
-         MAIN CONTENT
-    ========================================== -->
-
     <main>
 
-        <!-- =====================================
-             HOME PAGE
-        ====================================== -->
+        <!-- HOME -->
 
         <section class="page active" id="home">
-
-            <!-- HERO SECTION -->
 
             <section class="hero">
 
@@ -98,33 +78,29 @@
                     </h1>
 
                     <p class="hero-description">
-                        Go beyond the scorecard. Use historical match data
-                        and machine learning to explore the possibilities
-                        before the first ball is bowled.
+                        Go beyond the scorecard. Explore cricket through
+                        machine learning, historical performance and
+                        predictive intelligence across four competitions.
                     </p>
 
                     <div class="hero-actions">
-
-                        <button class="button-primary" data-goto="prediction">
-                            PREDICT A MATCH <span>↗</span>
+                        <button class="button-primary" data-goto="ipl">
+                            EXPLORE PREDICTIONS <span>↗</span>
                         </button>
 
-                        <button class="button-text" data-goto="prediction">
-                            EXPLORE THE PREDICTION STUDIO <span>→</span>
+                        <button class="button-text" data-goto="t20i">
+                            DISCOVER THE PLATFORM <span>→</span>
                         </button>
-
                     </div>
 
                     <div class="hero-footnote">
-                        <span>01 / MATCH INTELLIGENCE</span>
+                        <span>01 / CRICKET INTELLIGENCE</span>
                         <span>BUILT ON 7,950 MATCHES</span>
                     </div>
 
                 </div>
 
-
                 <div class="hero-visual">
-
                     <div class="hero-image"></div>
                     <div class="hero-image-overlay"></div>
 
@@ -135,66 +111,58 @@
                     <div class="hero-number">01</div>
 
                     <div class="hero-caption">
-
                         <span class="caption-line"></span>
-
                         <div>
                             <strong>EVERY BALL HAS A STORY.</strong>
                             <small>WE HELP YOU READ IT.</small>
                         </div>
-
                     </div>
 
                     <div class="hero-circle">
-                        <span>W</span>
                         <small>INTELLIGENCE<br>IN PLAY</small>
                     </div>
-
                 </div>
 
-
                 <aside class="hero-side">
-
                     <div class="side-label">THE PLATFORM</div>
 
-                    <a href="#" data-page="prediction">
-                        <span>01</span>
-                        MATCH PREDICTION
-                        <b>↗</b>
+                    <a href="#" data-page="ipl">
+                        <span>01</span> IPL <b>↗</b>
+                    </a>
+
+                    <a href="#" data-page="t20i">
+                        <span>02</span> T20 INTERNATIONAL <b>↗</b>
+                    </a>
+
+                    <a href="#" data-page="bbl">
+                        <span>03</span> BIG BASH LEAGUE <b>↗</b>
+                    </a>
+
+                    <a href="#" data-page="wpl">
+                        <span>04</span> WOMEN'S PREMIER LEAGUE <b>↗</b>
                     </a>
 
                     <div class="side-contact">
                         <span>OUR APPROACH</span>
                         <p>Data-driven cricket.<br>Clearer possibilities.</p>
                     </div>
-
                 </aside>
 
             </section>
 
 
-            <!-- =================================
-                 INTRODUCTION
-            ================================== -->
-
             <section class="intro-strip">
 
                 <div class="intro-heading">
-
                     <span class="orange-text">W / I</span>
-
-                    <h2>
-                        CRICKET, THROUGH<br>
-                        A DIFFERENT LENS.
-                    </h2>
-
+                    <h2>CRICKET, THROUGH<br>A DIFFERENT LENS.</h2>
                 </div>
 
                 <p>
                     WICKET-IQ transforms ball-by-ball cricket data into
-                    predictive intelligence. Configure an IPL match,
-                    review historical team form and see how the model
-                    estimates the contest.
+                    predictive intelligence. Explore match outcomes,
+                    innings scores, batter runs and bowler wickets
+                    through competition-specific machine learning models.
                 </p>
 
                 <div class="intro-index">
@@ -205,10 +173,6 @@
             </section>
 
 
-            <!-- =================================
-                 DATA HIGHLIGHTS
-            ================================== -->
-
             <section class="data-section">
 
                 <div class="section-topline">
@@ -217,81 +181,44 @@
                 </div>
 
                 <div class="data-heading">
-
-                    <h2>
-                        BUILT ON<br>
-                        <span class="orange-text">THE GAME.</span>
-                    </h2>
-
-                    <p>
-                        A multi-competition cricket dataset processed
-                        for deeper statistical exploration.
-                    </p>
-
+                    <h2>BUILT ON<br><span class="orange-text">THE GAME.</span></h2>
+                    <p>A multi-competition cricket dataset processed for deeper statistical exploration.</p>
                 </div>
-
 
                 <div class="data-grid">
 
                     <article class="data-card">
-
                         <span class="data-card-index">01 / MATCHES</span>
-
                         <strong>7,950</strong>
-
                         <p>Matches processed</p>
-
                         <span class="data-card-symbol">M</span>
-
                     </article>
 
-
                     <article class="data-card">
-
                         <span class="data-card-index">02 / DELIVERIES</span>
-
                         <strong>1.81<span>M</span></strong>
-
                         <p>Ball-by-ball records</p>
-
                         <span class="data-card-symbol">D</span>
-
                     </article>
 
-
                     <article class="data-card">
-
                         <span class="data-card-index">03 / RUNS</span>
-
                         <strong>2.10<span>M</span></strong>
-
                         <p>Recorded runs</p>
-
                         <span class="data-card-symbol">R</span>
-
                     </article>
 
-
                     <article class="data-card">
-
-                        <span class="data-card-index">04 / MODEL</span>
-
-                        <strong>XGB</strong>
-
-                        <p>IPL match-winner model</p>
-
+                        <span class="data-card-index">04 / MODELS</span>
+                        <strong>16</strong>
+                        <p>Trained XGBoost models</p>
                         <span class="data-card-symbol">AI</span>
-
                     </article>
 
                 </div>
 
             </section>
 
-
-            <!-- =================================
-                 FEATURED AREAS
-            ================================== -->
 
             <section class="features-section">
 
@@ -301,80 +228,49 @@
                 </div>
 
                 <div class="features-heading">
-
-                    <h2>
-                        THE NEXT BALL<br>
-                        <span class="orange-text">CHANGES EVERYTHING.</span>
-                    </h2>
-
-                    <p>
-                        Bring the matchup. Explore the possibilities.
-                    </p>
-
+                    <h2>THE NEXT BALL<br><span class="orange-text">CHANGES EVERYTHING.</span></h2>
+                    <p>Four prediction tasks. Four competitions. One platform.</p>
                 </div>
-
 
                 <div class="feature-grid">
 
                     <article class="feature-card feature-large">
-
                         <div class="feature-card-image match-image"></div>
 
                         <div class="feature-card-content">
-
-                            <span>01 / MATCH CONFIGURATION</span>
-
-                            <h3>
-                                SET THE<br>
-                                CONTEST.
-                            </h3>
-
-                            <p>
-                                Choose the teams, season, venue and toss details.
-                            </p>
-
-                            <button data-goto="prediction">
-                                CONFIGURE YOUR MATCH ↗
-                            </button>
-
+                            <span>01 / MATCH INTELLIGENCE</span>
+                            <h3>WHO WILL<br>WIN THE MATCH?</h3>
+                            <p>Explore estimated winning probabilities for both teams.</p>
+                            <button data-goto="ipl">EXPLORE MATCH PREDICTION ↗</button>
                         </div>
-
                     </article>
 
-
                     <article class="feature-card">
-
                         <div class="feature-card-image prediction-image"></div>
 
                         <div class="feature-card-content">
-
-                            <span>02 / MACHINE LEARNING</span>
-
-                            <h3>
-                                EXPLORE<br>
-                                THE ODDS.
-                            </h3>
-
-                            <p>
-                                See the estimated win probability for both teams.
-                            </p>
-
-                            <button data-goto="prediction">
-                                OPEN PREDICTION STUDIO ↗
-                            </button>
-
+                            <span>02 / INNINGS INTELLIGENCE</span>
+                            <h3>PROJECT THE<br>FINAL SCORE.</h3>
+                            <p>Estimate the final innings score from match conditions.</p>
+                            <button data-goto="t20i">EXPLORE SCORE PREDICTION ↗</button>
                         </div>
+                    </article>
 
+                    <article class="feature-card">
+                        <div class="feature-card-image batter-image"></div>
+
+                        <div class="feature-card-content">
+                            <span>03 / PLAYER INTELLIGENCE</span>
+                            <h3>BATTER<br>PERFORMANCE.</h3>
+                            <p>Explore expected batter runs using historical features.</p>
+                            <button data-goto="bbl">EXPLORE BATTER PREDICTION ↗</button>
+                        </div>
                     </article>
 
                 </div>
 
             </section>
 
-
-            <!-- =================================
-                 COMPETITIONS
-            ================================== -->
 
             <section class="competition-section">
 
@@ -383,44 +279,40 @@
                     <span>03 — COMPETITIONS</span>
                 </div>
 
-                <h2>
-                    FOUR COMPETITIONS.<br>
-                    <span class="orange-text">ONE DATA FOUNDATION.</span>
-                </h2>
-
+                <h2>FOUR COMPETITIONS.<br><span class="orange-text">ONE DATA FOUNDATION.</span></h2>
 
                 <div class="competition-grid">
 
-                    <div class="competition-item">
+                    <button class="competition-item" data-page="ipl">
                         <span>01</span>
                         <strong>IPL</strong>
                         <small>1,243 MATCHES</small>
-                    </div>
+                    </button>
 
-                    <div class="competition-item">
+                    <button class="competition-item" data-page="t20i">
                         <span>02</span>
                         <strong>T20I</strong>
                         <small>5,951 MATCHES</small>
-                    </div>
+                    </button>
 
-                    <div class="competition-item">
+                    <button class="competition-item" data-page="bbl">
                         <span>03</span>
                         <strong>BBL</strong>
                         <small>668 MATCHES</small>
-                    </div>
+                    </button>
 
-                    <div class="competition-item">
+                    <button class="competition-item" data-page="wpl">
                         <span>04</span>
                         <strong>WPL</strong>
                         <small>88 MATCHES</small>
-                    </div>
+                    </button>
 
                 </div>
 
                 <p class="competition-note">
-                    The current match-winner model is trained for IPL only.
-                    Other competitions are shown as part of the processed
-                    dataset, not as supported prediction options.
+                    Each competition has its own trained models. Prediction
+                    quality depends on the available historical data and
+                    the performance of the corresponding model.
                 </p>
 
             </section>
@@ -428,277 +320,147 @@
         </section>
 
 
-        <!-- =========================================
-             MATCH PREDICTION PAGE
-        ========================================== -->
+        <!-- COMPETITION PAGES -->
 
-        <section class="page inner-page" id="prediction">
+        <section class="page competition-page" id="ipl"
+                 data-competition="IPL">
 
-            <!-- PREDICTION INTRO -->
-
-            <div class="inner-hero">
-
-                <span class="eyebrow">
-                    WICKET-IQ / MATCH PREDICTION STUDIO
-                </span>
-
-                <h1>
-                    DECODE THE<br>
-                    <span class="orange-text">CONTEST.</span>
-                </h1>
-
-                <p>
-                    Configure an IPL matchup and generate an XGBoost-based
-                    estimate using historical team performance, venue
-                    and toss information.
-                </p>
-
-            </div>
-
-
-            <!-- =================================
-                 MATCH CONFIGURATION FORM
-            ================================== -->
-
-            <section class="tool-panel prediction-panel">
-
-                <div class="tool-heading">
-
+            <div class="competition-hero">
+                <span class="eyebrow"><span class="eyebrow-line"></span> WICKET-IQ / COMPETITION INTELLIGENCE</span>
+                <div class="competition-hero-row">
                     <div>
-                        <span class="eyebrow">01 / MATCH SETUP</span>
-                        <h2>CONFIGURE YOUR MATCH</h2>
+                        <span class="competition-code">01 / INDIA</span>
+                        <h1>INDIAN PREMIER<br><span class="orange-text">LEAGUE.</span></h1>
+                        <p>Explore IPL match, innings and player performance predictions.</p>
                     </div>
-
-                    <span class="model-pill">IPL · XGBOOST</span>
-
+                    <div class="competition-hero-number">IPL</div>
                 </div>
-
-
-                <form id="prediction-form">
-
-                    <div class="form-grid">
-
-
-                        <!-- TEAM 1 -->
-
-                        <div class="field-group">
-
-                            <label for="team-1">TEAM 1</label>
-
-                            <select id="team-1"
-                                    class="dark-select"
-                                    name="team_1"
-                                    required>
-
-                                <option value="" selected disabled>
-                                    Select Team 1
-                                </option>
-
-                            </select>
-
-                        </div>
-
-
-                        <!-- TEAM 2 -->
-
-                        <div class="field-group">
-
-                            <label for="team-2">TEAM 2</label>
-
-                            <select id="team-2"
-                                    class="dark-select"
-                                    name="team_2"
-                                    required>
-
-                                <option value="" selected disabled>
-                                    Select Team 2
-                                </option>
-
-                            </select>
-
-                        </div>
-
-
-                        <!-- SEASON -->
-
-                        <div class="field-group">
-
-                            <label for="season">SEASON</label>
-
-                            <select id="season"
-                                    class="dark-select"
-                                    name="season"
-                                    required>
-
-                                <option value="" selected disabled>
-                                    Select Season
-                                </option>
-
-                            </select>
-
-                        </div>
-
-
-                        <!-- VENUE -->
-
-                        <div class="field-group">
-
-                            <label for="venue">VENUE</label>
-
-                            <select id="venue"
-                                    class="dark-select"
-                                    name="venue"
-                                    required>
-
-                                <option value="" selected disabled>
-                                    Select Venue
-                                </option>
-
-                            </select>
-
-                        </div>
-
-
-                        <!-- CITY -->
-
-                        <div class="field-group">
-
-                            <label for="city">CITY</label>
-
-                            <select id="city"
-                                    class="dark-select"
-                                    name="city"
-                                    required>
-
-                                <option value="" selected disabled>
-                                    Select City
-                                </option>
-
-                            </select>
-
-                        </div>
-
-
-                        <!-- TOSS WINNER -->
-
-                        <div class="field-group">
-
-                            <label for="toss-winner">TOSS WINNER</label>
-
-                            <select id="toss-winner"
-                                    class="dark-select"
-                                    name="toss_winner"
-                                    required>
-
-                                <option value="" selected disabled>
-                                    Select Toss Winner
-                                </option>
-
-                            </select>
-
-                        </div>
-
-
-                        <!-- TOSS DECISION -->
-
-                        <div class="field-group">
-
-                            <label for="toss-decision">TOSS DECISION</label>
-
-                            <select id="toss-decision"
-                                    class="dark-select"
-                                    name="toss_decision"
-                                    required>
-
-                                <option value="" selected disabled>
-                                    Select Toss Decision
-                                </option>
-
-                                <option value="bat">Bat</option>
-                                <option value="field">Field</option>
-
-                            </select>
-
-                        </div>
-
-
-                    </div>
-
-
-                    <!-- FORM FOOTER -->
-
-                    <div class="form-foot">
-
-                        <p>
-                            <span class="status-dot"></span>
-                            Post-toss prediction · IPL model
-                        </p>
-
-                        <button type="submit"
-                                class="button-primary"
-                                id="predict-button">
-
-                            GENERATE PREDICTION <span>↗</span>
-
-                        </button>
-
-                    </div>
-
-                </form>
-
-            </section>
-
-
-            <!-- =================================
-                 PREDICTION NOTICE
-            ================================== -->
-
-            <div class="notice prediction-notice">
-
-                The current match-winner model uses team, season, venue,
-                toss and historical team-form features. Playing XI selections
-                are not part of this model, so player availability is not
-                reflected in these probabilities.
-
             </div>
 
-
-            <!-- =================================
-                 PREDICTION RESULTS
-            ================================== -->
-
-            <section class="result-panel"
-                     id="prediction-result"
-                     aria-live="polite">
-
-                <div class="result-empty">
-
-                    <span class="result-mark">W / I</span>
-
-                    <h2>THE MATCH IS YOURS TO CONFIGURE.</h2>
-
-                    <p>
-                        Complete the match details above and generate a
-                        prediction to see both teams' estimated chances.
-                    </p>
-
+            <div class="competition-content">
+                <div class="section-topline">
+                    <span>IPL PREDICTION STUDIO</span>
+                    <span>FOUR MODEL TASKS</span>
                 </div>
 
-            </section>
+                <div class="task-tabs" role="tablist">
+                    <button class="task-tab active" data-task="match_winner">01 / MATCH WINNER</button>
+                    <button class="task-tab" data-task="innings_score">02 / INNINGS SCORE</button>
+                    <button class="task-tab" data-task="batter">03 / BATTER RUNS</button>
+                    <button class="task-tab" data-task="bowler">04 / BOWLER WICKETS</button>
+                </div>
+
+                <div class="task-panel" id="ipl-task-panel">
+                    <div class="task-loading">LOADING IPL MODEL INFORMATION...</div>
+                </div>
+            </div>
+
+        </section>
 
 
-            <!-- =================================
-                 MODEL LIMITATIONS
-            ================================== -->
+        <section class="page competition-page" id="t20i"
+                 data-competition="T20I">
 
-            <div class="notice model-caveat">
+            <div class="competition-hero">
+                <span class="eyebrow"><span class="eyebrow-line"></span> WICKET-IQ / COMPETITION INTELLIGENCE</span>
+                <div class="competition-hero-row">
+                    <div>
+                        <span class="competition-code">02 / INTERNATIONAL</span>
+                        <h1>TWENTY20<br><span class="orange-text">INTERNATIONAL.</span></h1>
+                        <p>Explore international T20 match and player performance predictions.</p>
+                    </div>
+                    <div class="competition-hero-number">T20I</div>
+                </div>
+            </div>
 
-                <strong>MODEL LIMITATION</strong><br>
+            <div class="competition-content">
+                <div class="section-topline">
+                    <span>T20I PREDICTION STUDIO</span>
+                    <span>FOUR MODEL TASKS</span>
+                </div>
 
-                Historical chronological test accuracy: 53.85%.
-                The model has modest predictive performance.
-                Probabilities are estimates, not guarantees or betting advice.
+                <div class="task-tabs" role="tablist">
+                    <button class="task-tab active" data-task="match_winner">01 / MATCH WINNER</button>
+                    <button class="task-tab" data-task="innings_score">02 / INNINGS SCORE</button>
+                    <button class="task-tab" data-task="batter">03 / BATTER RUNS</button>
+                    <button class="task-tab" data-task="bowler">04 / BOWLER WICKETS</button>
+                </div>
 
+                <div class="task-panel" id="t20i-task-panel">
+                    <div class="task-loading">LOADING T20I MODEL INFORMATION...</div>
+                </div>
+            </div>
+
+        </section>
+
+
+        <section class="page competition-page" id="bbl"
+                 data-competition="BBL">
+
+            <div class="competition-hero">
+                <span class="eyebrow"><span class="eyebrow-line"></span> WICKET-IQ / COMPETITION INTELLIGENCE</span>
+                <div class="competition-hero-row">
+                    <div>
+                        <span class="competition-code">03 / AUSTRALIA</span>
+                        <h1>BIG BASH<br><span class="orange-text">LEAGUE.</span></h1>
+                        <p>Explore BBL match outcomes, innings scores and player performance.</p>
+                    </div>
+                    <div class="competition-hero-number">BBL</div>
+                </div>
+            </div>
+
+            <div class="competition-content">
+                <div class="section-topline">
+                    <span>BBL PREDICTION STUDIO</span>
+                    <span>FOUR MODEL TASKS</span>
+                </div>
+
+                <div class="task-tabs" role="tablist">
+                    <button class="task-tab active" data-task="match_winner">01 / MATCH WINNER</button>
+                    <button class="task-tab" data-task="innings_score">02 / INNINGS SCORE</button>
+                    <button class="task-tab" data-task="batter">03 / BATTER RUNS</button>
+                    <button class="task-tab" data-task="bowler">04 / BOWLER WICKETS</button>
+                </div>
+
+                <div class="task-panel" id="bbl-task-panel">
+                    <div class="task-loading">LOADING BBL MODEL INFORMATION...</div>
+                </div>
+            </div>
+
+        </section>
+
+
+        <section class="page competition-page" id="wpl"
+                 data-competition="WPL">
+
+            <div class="competition-hero">
+                <span class="eyebrow"><span class="eyebrow-line"></span> WICKET-IQ / COMPETITION INTELLIGENCE</span>
+                <div class="competition-hero-row">
+                    <div>
+                        <span class="competition-code">04 / INDIA</span>
+                        <h1>WOMEN'S PREMIER<br><span class="orange-text">LEAGUE.</span></h1>
+                        <p>Explore WPL match, innings and player performance predictions.</p>
+                    </div>
+                    <div class="competition-hero-number">WPL</div>
+                </div>
+            </div>
+
+            <div class="competition-content">
+                <div class="section-topline">
+                    <span>WPL PREDICTION STUDIO</span>
+                    <span>FOUR MODEL TASKS</span>
+                </div>
+
+                <div class="task-tabs" role="tablist">
+                    <button class="task-tab active" data-task="match_winner">01 / MATCH WINNER</button>
+                    <button class="task-tab" data-task="innings_score">02 / INNINGS SCORE</button>
+                    <button class="task-tab" data-task="batter">03 / BATTER RUNS</button>
+                    <button class="task-tab" data-task="bowler">04 / BOWLER WICKETS</button>
+                </div>
+
+                <div class="task-panel" id="wpl-task-panel">
+                    <div class="task-loading">LOADING WPL MODEL INFORMATION...</div>
+                </div>
             </div>
 
         </section>
@@ -706,23 +468,14 @@
     </main>
 
 
-    <!-- =========================================
-         FOOTER
-    ========================================== -->
-
     <footer class="site-footer">
 
         <a href="#" class="brand footer-brand" data-page="home">
-
             <span class="brand-mark">W<span>·</span>I</span>
-
             <span class="brand-name">WICKET<span>-IQ</span></span>
-
         </a>
 
-        <p>
-            DECODE THE GAME. PREDICT THE POSSIBILITIES.
-        </p>
+        <p>DECODE THE GAME. PREDICT THE POSSIBILITIES.</p>
 
         <span>© 2026 WICKET-IQ</span>
 

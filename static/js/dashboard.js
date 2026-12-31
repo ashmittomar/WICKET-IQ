@@ -1,36 +1,502 @@
 
 "use strict";
 
-// ==========================================
-// WICKET-IQ CONFIGURATION
-// ==========================================
+// ============================================================
+// WICKET-IQ — PUBLIC PREDICTION FRONTEND
+// ============================================================
 
 const API = "";
 
-const $ = (id) => document.getElementById(id);
+const $ = id => document.getElementById(id);
+
+const COMPETITIONS = ["IPL", "T20I", "BBL", "WPL"];
+
+const TASK_INFO = {
+    match_winner: {
+        title: "MATCH WINNER PREDICTION",
+        description: "Estimate the winning probability of the selected teams."
+    },
+    innings_score: {
+        title: "INNINGS SCORE PREDICTION",
+        description: "Estimate the final score using the current innings situation."
+    },
+    batter: {
+        title: "BATTER PERFORMANCE",
+        description: "Estimate a batter's runs using available historical statistics."
+    },
+    bowler: {
+        title: "BOWLER PERFORMANCE",
+        description: "Estimate a bowler's wickets using available historical statistics."
+    }
+};
+
+const optionsCache = {};
+
+let activeCompetition = "IPL";
+
+const activeTasks = {
+    ipl: "match_winner",
+    t20i: "match_winner",
+    bbl: "match_winner",
+    wpl: "match_winner"
+};
 
 
-// ==========================================
-// HTML SECURITY HELPER
-// ==========================================
+// ============================================================
+// SAFE TEXT HANDLING
+// ============================================================
 
 function escapeHTML(value) {
-    return String(value ?? "").replace(/[&<>"']/g, char => ({
+    return String(value ?? "").replace(/[&<>"']/g, character => ({
         "&": "&amp;",
         "<": "&lt;",
         ">": "&gt;",
         '"': "&quot;",
         "'": "&#039;"
-    })[char]);
+    })[character]);
 }
 
 
-// ==========================================
+// ============================================================
+// API HELPERS
+// ============================================================
+
+async function apiGet(url) {
+    const response = await fetch(`${API}${url}`, {
+        method: "GET",
+        headers: {
+            "Accept": "application/json"
+        },
+        credentials: "same-origin",
+        cache: "no-store"
+    });
+
+    let data;
+
+    try {
+        data = await response.json();
+    } catch {
+        throw new Error("The server returned an invalid response.");
+    }
+
+    if (!response.ok) {
+        throw new Error(data.error || "Unable to retrieve information.");
+    }
+
+    return data;
+}
+
+
+async function apiPost(url, payload) {
+    const response = await fetch(`${API}${url}`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json"
+        },
+        credentials: "same-origin",
+        cache: "no-store",
+        body: JSON.stringify(payload)
+    });
+
+    let data;
+
+    try {
+        data = await response.json();
+    } catch {
+        throw new Error("The server returned an invalid response.");
+    }
+
+    if (!response.ok || !data.success) {
+        throw new Error(data.error || "Prediction request failed.");
+    }
+
+    return data;
+}
+
+
+// ============================================================
+// OPTIONS
+// ============================================================
+
+async function loadCompetitionOptions(competition) {
+    if (optionsCache[competition]) {
+        return optionsCache[competition];
+    }
+
+    const data = await apiGet(
+        `/api/prediction/options?competition=${encodeURIComponent(competition)}`
+    );
+
+    optionsCache[competition] = data;
+    return data;
+}
+
+
+// ============================================================
+// DOM ELEMENT HELPERS
+// ============================================================
+
+function createElement(tag, className, text) {
+    const element = document.createElement(tag);
+
+    if (className) {
+        element.className = className;
+    }
+
+    if (text !== undefined) {
+        element.textContent = text;
+    }
+
+    return element;
+}
+
+
+function createSelect(name, labelText, values, placeholder) {
+    const wrapper = createElement("div", "field-group");
+
+    const label = createElement("label", "", labelText);
+    label.htmlFor = `field-${name}`;
+
+    const select = createElement("select", "dark-select");
+    select.id = `field-${name}`;
+    select.name = name;
+    select.required = true;
+
+    const first = document.createElement("option");
+    first.value = "";
+    first.textContent = placeholder || `Select ${labelText}`;
+    first.disabled = true;
+    first.selected = true;
+    select.appendChild(first);
+
+    (values || []).forEach(value => {
+        const option = document.createElement("option");
+        option.value = String(value);
+        option.textContent = String(value);
+        select.appendChild(option);
+    });
+
+    wrapper.append(label, select);
+    return wrapper;
+}
+
+
+function createInput(
+    name,
+    labelText,
+    options = {}
+) {
+    const wrapper = createElement("div", "field-group");
+
+    const label = createElement("label", "", labelText);
+    label.htmlFor = `field-${name}`;
+
+    const input = createElement("input", "dark-input");
+    input.id = `field-${name}`;
+    input.name = name;
+    input.type = options.type || "number";
+    input.required = options.required !== false;
+
+    if (options.min !== undefined) {
+        input.min = String(options.min);
+    }
+
+    if (options.max !== undefined) {
+        input.max = String(options.max);
+    }
+
+    if (options.step !== undefined) {
+        input.step = String(options.step);
+    } else {
+        input.step = "1";
+    }
+
+    if (options.placeholder) {
+        input.placeholder = options.placeholder;
+    }
+
+    wrapper.append(label, input);
+    return wrapper;
+}
+
+
+function appendFields(grid, definitions, options) {
+    definitions.forEach(definition => {
+        if (definition.type === "select") {
+            grid.appendChild(
+                createSelect(
+                    definition.name,
+                    definition.label,
+                    options[definition.options] || [],
+                    definition.placeholder
+                )
+            );
+        } else {
+            grid.appendChild(
+                createInput(
+                    definition.name,
+                    definition.label,
+                    definition
+                )
+            );
+        }
+    });
+}
+
+
+// ============================================================
+// FORM DEFINITIONS
+// ============================================================
+
+function getFormDefinitions(task, options) {
+    if (task === "match_winner") {
+        return [
+            {
+                type: "select",
+                name: "team_1",
+                label: "Team 1",
+                options: "teams"
+            },
+            {
+                type: "select",
+                name: "team_2",
+                label: "Team 2",
+                options: "teams"
+            },
+            {
+                type: "select",
+                name: "toss_winner",
+                label: "Toss Winner",
+                options: "teams"
+            },
+            {
+                type: "select",
+                name: "toss_decision",
+                label: "Toss Decision",
+                options: "toss_decisions"
+            },
+            {
+                type: "select",
+                name: "season",
+                label: "Season",
+                options: "seasons"
+            },
+            {
+                type: "select",
+                name: "venue",
+                label: "Venue",
+                options: "venues"
+            },
+            {
+                type: "select",
+                name: "city",
+                label: "City",
+                options: "cities"
+            }
+        ];
+    }
+
+    if (task === "innings_score") {
+        return [
+            {
+                type: "select",
+                name: "season",
+                label: "Season",
+                options: "seasons"
+            },
+            {
+                type: "select",
+                name: "venue",
+                label: "Venue",
+                options: "venues"
+            },
+            {
+                type: "select",
+                name: "city",
+                label: "City",
+                options: "cities"
+            },
+            {
+                type: "select",
+                name: "batting_team",
+                label: "Batting Team",
+                options: "teams"
+            },
+            {
+                type: "select",
+                name: "innings",
+                label: "Innings",
+                options: "innings"
+            },
+            {
+                name: "overs_completed",
+                label: "Completed Overs",
+                min: 0,
+                max: 20,
+                placeholder: "Example: 10"
+            },
+            {
+                name: "balls_in_over",
+                label: "Legal Balls in Current Over",
+                min: 0,
+                max: 5,
+                placeholder: "Example: 3"
+            },
+            {
+                name: "runs_so_far",
+                label: "Current Total Runs",
+                min: 0,
+                max: 400
+            },
+            {
+                name: "wickets_so_far",
+                label: "Wickets Fallen",
+                min: 0,
+                max: 10
+            },
+            {
+                name: "batter_runs_so_far",
+                label: "Runs Scored by Batters",
+                min: 0,
+                max: 400
+            },
+            {
+                name: "extras_so_far",
+                label: "Total Extras",
+                min: 0,
+                max: 400
+            },
+            {
+                name: "fours_so_far",
+                label: "Number of Fours",
+                min: 0,
+                max: 40
+            },
+            {
+                name: "sixes_so_far",
+                label: "Number of Sixes",
+                min: 0,
+                max: 30
+            },
+            {
+                name: "wides_so_far",
+                label: "Wides",
+                min: 0,
+                max: 50
+            },
+            {
+                name: "no_balls_so_far",
+                label: "No-Balls",
+                min: 0,
+                max: 30
+            }
+        ];
+    }
+
+    if (task === "batter") {
+        return [
+            {
+                type: "select",
+                name: "batter",
+                label: "Batter",
+                options: "batters"
+            },
+            {
+                type: "select",
+                name: "batting_team",
+                label: "Batting Team",
+                options: "teams"
+            },
+            {
+                type: "select",
+                name: "opponent",
+                label: "Opponent",
+                options: "teams"
+            },
+            {
+                type: "select",
+                name: "season",
+                label: "Season",
+                options: "seasons"
+            },
+            {
+                type: "select",
+                name: "venue",
+                label: "Venue",
+                options: "venues"
+            },
+            {
+                type: "select",
+                name: "city",
+                label: "City",
+                options: "cities"
+            },
+            {
+                type: "select",
+                name: "innings",
+                label: "Innings",
+                options: "innings"
+            }
+        ];
+    }
+
+    if (task === "bowler") {
+        return [
+            {
+                type: "select",
+                name: "bowler",
+                label: "Bowler",
+                options: "bowlers"
+            },
+            {
+                type: "select",
+                name: "batting_team",
+                label: "Bowling Team",
+                options: "teams"
+            },
+            {
+                type: "select",
+                name: "opponent",
+                label: "Opponent",
+                options: "teams"
+            },
+            {
+                type: "select",
+                name: "season",
+                label: "Season",
+                options: "seasons"
+            },
+            {
+                type: "select",
+                name: "venue",
+                label: "Venue",
+                options: "venues"
+            },
+            {
+                type: "select",
+                name: "city",
+                label: "City",
+                options: "cities"
+            },
+            {
+                type: "select",
+                name: "innings",
+                label: "Innings",
+                options: "innings"
+            }
+        ];
+    }
+
+    return [];
+}
+
+
+// ============================================================
 // PAGE NAVIGATION
-// ==========================================
+// ============================================================
 
 function showPage(pageId) {
-
     const target = $(pageId);
 
     if (!target) return;
@@ -48,662 +514,590 @@ function showPage(pageId) {
         );
     });
 
-    $("main-nav").classList.remove("open");
+    const nav = $("main-nav");
+    const menu = $("menu-toggle");
 
-    $("menu-toggle").setAttribute("aria-expanded", "false");
+    if (nav) nav.classList.remove("open");
+
+    if (menu) {
+        menu.setAttribute("aria-expanded", "false");
+    }
 
     window.scrollTo({
         top: 0,
         behavior: "smooth"
     });
+
+    const competition = pageId.toUpperCase();
+
+    if (COMPETITIONS.includes(competition)) {
+        openCompetition(competition);
+    }
 }
 
-
-// Header and brand navigation
 
 document.querySelectorAll("[data-page]").forEach(link => {
-
     link.addEventListener("click", event => {
-
         event.preventDefault();
-
         showPage(link.dataset.page);
-
     });
-
 });
 
-
-// Home page buttons
 
 document.querySelectorAll("[data-goto]").forEach(button => {
-
     button.addEventListener("click", () => {
-
         showPage(button.dataset.goto);
-
     });
-
 });
 
 
-// ==========================================
+// ============================================================
 // MOBILE NAVIGATION
-// ==========================================
+// ============================================================
 
-$("menu-toggle").addEventListener("click", () => {
+const menuToggle = $("menu-toggle");
 
-    const nav = $("main-nav");
+if (menuToggle) {
+    menuToggle.addEventListener("click", () => {
+        const nav = $("main-nav");
 
-    nav.classList.toggle("open");
+        if (!nav) return;
 
-    $("menu-toggle").setAttribute(
-        "aria-expanded",
-        nav.classList.contains("open") ? "true" : "false"
-    );
+        nav.classList.toggle("open");
 
+        menuToggle.setAttribute(
+            "aria-expanded",
+            nav.classList.contains("open") ? "true" : "false"
+        );
+    });
+}
+
+
+// ============================================================
+// COMPETITION AND TASK NAVIGATION
+// ============================================================
+
+async function openCompetition(competition) {
+    activeCompetition = competition;
+
+    const pageId = competition.toLowerCase();
+    const task = activeTasks[pageId] || "match_winner";
+
+    updateTaskTabs(pageId, task);
+    await renderTaskForm(competition, task);
+}
+
+
+document.querySelectorAll(".competition-page").forEach(page => {
+    const competition = page.dataset.competition;
+    const pageId = competition.toLowerCase();
+
+    page.querySelectorAll(".task-tab").forEach(tab => {
+        tab.addEventListener("click", async () => {
+            const task = tab.dataset.task;
+
+            if (!TASK_INFO[task]) return;
+
+            activeTasks[pageId] = task;
+            updateTaskTabs(pageId, task);
+            await renderTaskForm(competition, task);
+        });
+    });
 });
 
 
-// ==========================================
-// POPULATE SELECT OPTIONS
-// ==========================================
+function updateTaskTabs(pageId, task) {
+    const page = $(pageId);
 
-function setOptions(select, values, placeholder) {
+    if (!page) return;
 
-    if (!select) return;
+    page.querySelectorAll(".task-tab").forEach(tab => {
+        const active = tab.dataset.task === task;
 
-    // Clear existing options
-    select.innerHTML = "";
-
-    // Create blank placeholder
-    const first = document.createElement("option");
-
-    first.value = "";
-    first.textContent = placeholder;
-    first.disabled = true;
-    first.selected = true;
-
-    select.appendChild(first);
-
-    // Add available options without selecting any
-    (values || []).forEach(value => {
-
-        const option = document.createElement("option");
-
-        option.value = value;
-        option.textContent = value;
-
-        select.appendChild(option);
-
+        tab.classList.toggle("active", active);
+        tab.setAttribute("aria-selected", active ? "true" : "false");
     });
-
-    // Explicitly keep placeholder selected
-    select.value = "";
-
 }
 
 
-// ==========================================
-// TOSS WINNER OPTIONS
-// ==========================================
+// ============================================================
+// FORM RENDERING
+// ============================================================
 
-function updateTossTeams() {
+async function renderTaskForm(competition, task) {
+    const panel = $(`${competition.toLowerCase()}-task-panel`);
 
-    const team1 = $("team-1").value;
-    const team2 = $("team-2").value;
+    if (!panel) return;
 
-    const toss = $("toss-winner");
+    const info = TASK_INFO[task];
 
-    // Always reset toss winner when either team changes
-    toss.innerHTML = "";
+    if (!info) return;
 
-    const placeholder = document.createElement("option");
-
-    placeholder.value = "";
-    placeholder.textContent = "Select Toss Winner";
-    placeholder.disabled = true;
-    placeholder.selected = true;
-
-    toss.appendChild(placeholder);
-
-    // Add only the two selected teams
-    [team1, team2].filter(Boolean).forEach(team => {
-
-        const option = document.createElement("option");
-
-        option.value = team;
-        option.textContent = team;
-
-        toss.appendChild(option);
-
-    });
-
-    // Do not automatically select a toss winner
-    toss.value = "";
-
-}
-
-
-// ==========================================
-// LOAD PREDICTION OPTIONS FROM FLASK
-// ==========================================
-
-async function loadPredictionOptions() {
-
-    const ids = [
-        "team-1",
-        "team-2",
-        "season",
-        "venue",
-        "city"
-    ];
+    panel.replaceChildren(
+        createElement(
+            "div",
+            "task-loading",
+            `LOADING ${competition} ${task.replaceAll("_", " ").toUpperCase()}...`
+        )
+    );
 
     try {
+        const options = await loadCompetitionOptions(competition);
 
-        const response = await fetch(
-            `${API}/api/prediction/options`
-        );
-
-        const data = await response.json();
-
-        if (!response.ok) {
-
-            throw new Error(
-                data.error || "Could not load prediction options."
-            );
-
+        // Ignore a late response if the user has switched to another task.
+        if (
+            activeCompetition !== competition ||
+            activeTasks[competition.toLowerCase()] !== task
+        ) {
+            return;
         }
 
+        panel.replaceChildren();
 
-        // ==================================
-        // POPULATE DROPDOWNS
-        // ==================================
+        const heading = createElement("div", "task-heading");
+        const headingContent = document.createElement("div");
 
-        setOptions(
-            $("team-1"),
-            data.teams,
-            "Select Team 1"
+        headingContent.appendChild(
+            createElement("span", "eyebrow", "01 / PREDICTION CONFIGURATION")
         );
 
-        setOptions(
-            $("team-2"),
-            data.teams,
-            "Select Team 2"
+        headingContent.appendChild(
+            createElement("h2", "", info.title)
         );
 
-        setOptions(
-            $("season"),
-            data.seasons,
-            "Select Season"
+        headingContent.appendChild(
+            createElement("p", "", info.description)
         );
 
-        setOptions(
-            $("venue"),
-            data.venues,
-            "Select Venue"
+        heading.appendChild(headingContent);
+        heading.appendChild(
+            createElement("span", "model-pill", `${competition} · XGBOOST`)
         );
 
-        setOptions(
-            $("city"),
-            data.cities,
-            "Select City"
+        panel.appendChild(heading);
+
+        const form = createElement("form", "task-form");
+        form.dataset.competition = competition;
+        form.dataset.task = task;
+
+        const grid = createElement("div", "dynamic-form-grid");
+
+        appendFields(
+            grid,
+            getFormDefinitions(task, options),
+            options
         );
 
+        form.appendChild(grid);
 
-        // ==================================
-        // RESET ALL SELECTIONS
-        // ==================================
+        const footer = createElement("div", "task-form-foot");
+        const helper = createElement(
+            "p",
+            "",
+            "Inputs are validated by the prediction service before model execution."
+        );
 
-        $("team-1").value = "";
-        $("team-2").value = "";
-        $("season").value = "";
-        $("venue").value = "";
-        $("city").value = "";
+        const statusDot = createElement("span", "status-dot");
+        helper.prepend(statusDot);
 
-        // Toss winner starts empty
-        updateTossTeams();
+        const submit = createElement("button", "button-primary");
+        submit.type = "submit";
+        submit.textContent = "GENERATE PREDICTION ↗";
 
-        // Toss decision starts empty
-        $("toss-decision").value = "";
+        footer.append(helper, submit);
+        form.appendChild(footer);
 
+        panel.appendChild(form);
 
-        console.log("WICKET-IQ prediction options loaded.");
+        const notice = createElement("div", "task-notice");
 
-        console.log("All prediction fields are awaiting user input.");
+        if (task === "batter" || task === "bowler") {
+            notice.textContent =
+                "Historical player features are retrieved by the server from the latest available pre-match record. They are not entered manually.";
+        } else if (task === "match_winner") {
+            notice.textContent =
+                "Match type is automatically set to T20. Select the teams, toss information and match location.";
+        } else {
+            notice.textContent =
+                "Enter the current innings totals and delivery details carefully. Batter runs plus extras must equal the current total.";
+        }
+
+        panel.appendChild(notice);
+
+        const result = createElement("div", "task-result");
+        result.id = `${competition.toLowerCase()}-result`;
+
+        result.appendChild(
+            createElement("span", "result-kicker", "02 / MODEL OUTPUT")
+        );
+
+        result.appendChild(
+            createElement("h2", "result-title", "READY WHEN YOU ARE.")
+        );
+
+        result.appendChild(
+            createElement(
+                "p",
+                "result-subtitle",
+                "Complete the form to generate a model prediction."
+            )
+        );
+
+        panel.appendChild(result);
+
+        form.addEventListener("submit", handlePredictionSubmit);
 
     } catch (error) {
-
-        console.error(
-            "Prediction options error:",
-            error
+        panel.replaceChildren(
+            createElement("div", "error-message", error.message)
         );
-
-        ids.forEach(id => {
-
-            $(id).innerHTML =
-                '<option value="">Options unavailable</option>';
-
-        });
-
-        $("toss-winner").innerHTML =
-            '<option value="">Options unavailable</option>';
-
-        showPredictionError(
-            `Could not load match options: ${error.message}. Check that the Flask server is running.`
-        );
-
     }
-
 }
 
 
-// ==========================================
-// TEAM CHANGE EVENTS
-// ==========================================
-
-// Whenever Team 1 changes, reset toss winner
-
-$("team-1").addEventListener(
-    "change",
-    updateTossTeams
-);
-
-
-// Whenever Team 2 changes, reset toss winner
-
-$("team-2").addEventListener(
-    "change",
-    updateTossTeams
-);
-
-
-// ==========================================
-// ERROR DISPLAY
-// ==========================================
-
-function showPredictionError(message) {
-
-    $("prediction-result").innerHTML = `
-        <div class="error-message">
-            ${escapeHTML(message)}
-        </div>
-    `;
-
-}
-
-
-// ==========================================
-// FORMAT PERCENTAGE
-// ==========================================
-
-function formatPercent(value) {
-
-    const number = Number(value);
-
-    return Number.isFinite(number)
-        ? `${(number * 100).toFixed(1)}%`
-        : "—";
-
-}
-
-
-// ==========================================
-// RENDER PREDICTION RESULTS
-// ==========================================
-
-function renderPrediction(data) {
-
-    const p1 = Number(
-        data.team_1_win_probability
-    );
-
-    const p2 = Number(
-        data.team_2_win_probability
-    );
-
-    const history = data.historical_features || {};
-
-    $("prediction-result").innerHTML = `
-
-        <div class="result-top">
-
-            <div>
-
-                <span class="result-kicker">
-                    02 / MODEL OUTPUT ·
-                    ${escapeHTML(data.model || "XGBoost")}
-                </span>
-
-                <h2 class="result-winner">
-                    ${escapeHTML(data.predicted_winner || "Prediction unavailable")}
-                </h2>
-
-                <p class="result-subtitle">
-                    Predicted winner based on the submitted match configuration
-                </p>
-
-            </div>
-
-            <span class="result-chip">
-                ${escapeHTML(data.competition || "IPL")} MATCH ESTIMATE
-            </span>
-
-        </div>
-
-
-        <div class="probability-row">
-
-            <article class="probability-card">
-
-                <div class="probability-head">
-
-                    <strong>
-                        ${escapeHTML(data.team_1)}
-                    </strong>
-
-                    <span class="probability-value">
-                        ${p1.toFixed(2)}%
-                    </span>
-
-                </div>
-
-                <div class="probability-track">
-
-                    <div
-                        class="probability-fill"
-                        style="width:${Math.max(0, Math.min(100, p1))}%"
-                    ></div>
-
-                </div>
-
-            </article>
-
-
-            <article class="probability-card secondary">
-
-                <div class="probability-head">
-
-                    <strong>
-                        ${escapeHTML(data.team_2)}
-                    </strong>
-
-                    <span class="probability-value">
-                        ${p2.toFixed(2)}%
-                    </span>
-
-                </div>
-
-                <div class="probability-track">
-
-                    <div
-                        class="probability-fill"
-                        style="width:${Math.max(0, Math.min(100, p2))}%"
-                    ></div>
-
-                </div>
-
-            </article>
-
-        </div>
-
-
-        <div class="result-details">
-
-            <div class="result-detail">
-
-                <span>TEAM 1 HISTORICAL WIN RATE</span>
-
-                <strong>
-                    ${formatPercent(history.team_1_historical_win_rate)}
-                </strong>
-
-            </div>
-
-
-            <div class="result-detail">
-
-                <span>TEAM 2 HISTORICAL WIN RATE</span>
-
-                <strong>
-                    ${formatPercent(history.team_2_historical_win_rate)}
-                </strong>
-
-            </div>
-
-
-            <div class="result-detail">
-
-                <span>HEAD-TO-HEAD MATCHES</span>
-
-                <strong>
-                    ${Number(
-                        history.head_to_head_matches ?? 0
-                    ).toLocaleString("en-IN")}
-                </strong>
-
-            </div>
-
-        </div>
-
-
-        <p class="result-footnote">
-
-            ${escapeHTML(
-                data.note ||
-                "Probabilities are model estimates, not guarantees."
-            )}
-
-            Historical test accuracy:
-            ${Number(
-                data.model_accuracy ?? 53.85
-            ).toFixed(2)}%.
-
-        </p>
-
-    `;
-
-}
-
-
-// ==========================================
-// SUBMIT MATCH PREDICTION
-// ==========================================
-
-$("prediction-form").addEventListener(
-    "submit",
-    async event => {
-
-        event.preventDefault();
-
-
-        // ==================================
-        // GET USER INPUT
-        // ==================================
-
-        const team1 = $("team-1").value;
-
-        const team2 = $("team-2").value;
-
-
-        // ==================================
-        // VALIDATE TEAMS
-        // ==================================
-
-        if (!team1 || !team2) {
-
-            return showPredictionError(
-                "Please select both teams before generating a prediction."
-            );
-
+// ============================================================
+// INPUT VALIDATION
+// ============================================================
+
+function readFormValues(form) {
+    const values = {};
+    const formData = new FormData(form);
+
+    for (const [key, rawValue] of formData.entries()) {
+        const value = String(rawValue).trim();
+
+        if (!value) {
+            throw new Error(`Please complete ${key.replaceAll("_", " ")}.`);
         }
 
+        const input = form.elements.namedItem(key);
 
-        if (team1 === team2) {
+        if (input && input.type === "number") {
+            const number = Number(value);
 
-            return showPredictionError(
-                "Team 1 and Team 2 must be different."
-            );
-
-        }
-
-
-        // ==================================
-        // PREPARE API PAYLOAD
-        // ==================================
-
-        const payload = {
-
-            team_1: team1,
-
-            team_2: team2,
-
-            season: $("season").value,
-
-            venue: $("venue").value,
-
-            city: $("city").value,
-
-            toss_winner: $("toss-winner").value,
-
-            toss_decision: $("toss-decision").value
-
-        };
-
-
-        // ==================================
-        // VALIDATE ALL FIELDS
-        // ==================================
-
-        if (
-            Object.values(payload).some(
-                value => !value
-            )
-        ) {
-
-            return showPredictionError(
-                "Please complete all match details, including toss winner and toss decision."
-            );
-
-        }
-
-
-        // ==================================
-        // PREVENT SAME TEAM SELECTION
-        // ==================================
-
-        if (
-            payload.toss_winner !== team1 &&
-            payload.toss_winner !== team2
-        ) {
-
-            return showPredictionError(
-                "Toss winner must be one of the two selected teams."
-            );
-
-        }
-
-
-        // ==================================
-        // START PREDICTION
-        // ==================================
-
-        const button = $("predict-button");
-
-        button.disabled = true;
-
-        button.innerHTML = "CALCULATING...";
-
-
-        $("prediction-result").innerHTML = `
-
-            <div class="result-empty">
-
-                <span class="result-mark">W / I</span>
-
-                <h2>READING THE MATCH.</h2>
-
-                <p>
-                    Preparing historical features and running
-                    the XGBoost model...
-                </p>
-
-            </div>
-
-        `;
-
-
-        try {
-
-            const response = await fetch(
-                `${API}/api/predict/match`,
-                {
-
-                    method: "POST",
-
-                    headers: {
-                        "Content-Type": "application/json"
-                    },
-
-                    body: JSON.stringify(payload)
-
-                }
-            );
-
-
-            const data = await response.json();
-
-
-            if (!response.ok || !data.success) {
-
-                throw new Error(
-                    data.error || "Prediction request failed."
-                );
-
+            if (!Number.isFinite(number)) {
+                throw new Error(`${key.replaceAll("_", " ")} must be numeric.`);
             }
 
+            if (input.min !== "" && number < Number(input.min)) {
+                throw new Error(`${key.replaceAll("_", " ")} is below the allowed range.`);
+            }
 
-            // ==================================
-            // DISPLAY PREDICTION
-            // ==================================
+            if (input.max !== "" && number > Number(input.max)) {
+                throw new Error(`${key.replaceAll("_", " ")} is above the allowed range.`);
+            }
 
-            renderPrediction(data);
+            if (input.step === "1" && !Number.isInteger(number)) {
+                throw new Error(`${key.replaceAll("_", " ")} must be a whole number.`);
+            }
+
+            values[key] = number;
+        } else {
+            values[key] = value;
+        }
+    }
+
+    return values;
+}
 
 
-        } catch (error) {
+function validateFormValues(task, values) {
+    if (
+        values.team_1 &&
+        values.team_2 &&
+        values.team_1 === values.team_2
+    ) {
+        throw new Error("Team 1 and Team 2 must be different.");
+    }
 
-            console.error(
-                "Prediction error:",
-                error
-            );
+    if (
+        values.toss_winner &&
+        values.team_1 &&
+        values.team_2 &&
+        ![values.team_1, values.team_2].includes(values.toss_winner)
+    ) {
+        throw new Error("Toss winner must be one of the selected teams.");
+    }
 
-            showPredictionError(
-                `${error.message} Please verify the selected teams, season, venue and city, then try again.`
-            );
+    if (
+        (task === "batter" || task === "bowler") &&
+        values.batting_team === values.opponent
+    ) {
+        throw new Error("Team and opponent must be different.");
+    }
 
-
-        } finally {
-
-            button.disabled = false;
-
-            button.innerHTML =
-                'GENERATE PREDICTION <span>↗</span>';
-
+    if (task === "innings_score") {
+        if (values.overs_completed === 20 && values.balls_in_over > 0) {
+            throw new Error("An innings cannot exceed 20 overs.");
         }
 
+        if (
+            values.batter_runs_so_far + values.extras_so_far !==
+            values.runs_so_far
+        ) {
+            throw new Error("Batter runs plus extras must equal the current score.");
+        }
+
+        if (
+            values.fours_so_far * 4 + values.sixes_so_far * 6 >
+            values.batter_runs_so_far
+        ) {
+            throw new Error("Boundary runs cannot exceed batter runs.");
+        }
     }
-);
+}
 
 
-// ==========================================
-// INITIALIZE APPLICATION
-// ==========================================
+// ============================================================
+// PREDICTION SUBMISSION
+// ============================================================
 
-document.addEventListener(
-    "DOMContentLoaded",
-    () => {
+async function handlePredictionSubmit(event) {
+    event.preventDefault();
 
-        loadPredictionOptions();
+    const form = event.currentTarget;
+    const competition = form.dataset.competition;
+    const task = form.dataset.task;
 
+    const button = form.querySelector('button[type="submit"]');
+    const result = $(`${competition.toLowerCase()}-result`);
+
+    if (!button || !result) return;
+
+    let values;
+
+    try {
+        values = readFormValues(form);
+        validateFormValues(task, values);
+    } catch (error) {
+        showResultError(result, error.message);
+        return;
     }
-);
+
+    button.disabled = true;
+    button.textContent = "CALCULATING...";
+
+    result.replaceChildren(
+        createElement("span", "result-kicker", "02 / MODEL OUTPUT"),
+        createElement("h2", "result-title", "PROCESSING THE DATA."),
+        createElement(
+            "p",
+            "result-subtitle",
+            `Running the ${competition} prediction model...`
+        )
+    );
+
+    try {
+        const endpoint =
+            `/api/predict/${competition.toLowerCase()}/${task}`;
+
+        const data = await apiPost(endpoint, values);
+
+        renderTaskResult(result, data, task);
+
+    } catch (error) {
+        showResultError(result, error.message);
+
+    } finally {
+        button.disabled = false;
+        button.textContent = "GENERATE PREDICTION ↗";
+    }
+}
+
+
+// ============================================================
+// RESULT HELPERS
+// ============================================================
+
+function showResultError(container, message) {
+    container.replaceChildren(
+        createElement("div", "error-message", message)
+    );
+}
+
+
+function renderTaskResult(container, data, task) {
+    if (task === "match_winner") {
+        renderWinnerResult(container, data);
+        return;
+    }
+
+    const value = Number(data.prediction);
+
+    const labels = {
+        innings_score: {
+            title: "ESTIMATED FINAL SCORE",
+            unit: "runs"
+        },
+        batter: {
+            title: "ESTIMATED BATTER RUNS",
+            unit: "runs"
+        },
+        bowler: {
+            title: "ESTIMATED BOWLER WICKETS",
+            unit: "wickets"
+        }
+    };
+
+    const details = labels[task] || {
+        title: "PREDICTED VALUE",
+        unit: ""
+    };
+
+    container.replaceChildren();
+
+    container.appendChild(
+        createElement(
+            "span",
+            "result-kicker",
+            `02 / ${data.competition} MODEL OUTPUT`
+        )
+    );
+
+    container.appendChild(
+        createElement("h2", "result-title", details.title)
+    );
+
+    const values = createElement("div", "result-values");
+    const valueCard = createElement("div", "result-value");
+
+    valueCard.appendChild(
+        createElement("span", "", details.title)
+    );
+
+    valueCard.appendChild(
+        createElement(
+            "strong",
+            "",
+            Number.isFinite(value) ? value.toFixed(2) : "—"
+        )
+    );
+
+    const unitCard = createElement("div", "result-value");
+
+    unitCard.appendChild(createElement("span", "", "UNIT"));
+    unitCard.appendChild(createElement("strong", "", details.unit));
+
+    values.append(valueCard, unitCard);
+    container.appendChild(values);
+
+    container.appendChild(
+        createElement(
+            "p",
+            "result-footnote",
+            data.note || "This is a model estimate, not a guaranteed outcome."
+        )
+    );
+}
+
+
+// ============================================================
+// WINNER RESULT
+// ============================================================
+
+function renderWinnerResult(container, data) {
+    const p1 = Number(data.team_1_win_probability);
+    const p2 = Number(data.team_2_win_probability);
+
+    container.replaceChildren();
+
+    container.appendChild(
+        createElement(
+            "span",
+            "result-kicker",
+            `02 / ${data.competition} MODEL OUTPUT`
+        )
+    );
+
+    container.appendChild(
+        createElement("h2", "result-title", data.predicted_winner)
+    );
+
+    container.appendChild(
+        createElement(
+            "p",
+            "result-subtitle",
+            "Model-estimated match winner"
+        )
+    );
+
+    const row = createElement("div", "probability-row");
+
+    function createProbabilityCard(team, probability, secondary) {
+        const card = createElement(
+            "article",
+            secondary ? "probability-card secondary" : "probability-card"
+        );
+
+        const head = createElement("div", "probability-head");
+        head.appendChild(createElement("strong", "", team));
+
+        head.appendChild(
+            createElement(
+                "span",
+                "probability-value",
+                `${probability.toFixed(2)}%`
+            )
+        );
+
+        const track = createElement("div", "probability-track");
+        const fill = createElement("div", "probability-fill");
+
+        fill.style.width = `${Math.max(0, Math.min(100, probability))}%`;
+
+        track.appendChild(fill);
+        card.append(head, track);
+
+        return card;
+    }
+
+    row.append(
+        createProbabilityCard(data.team_1, p1, false),
+        createProbabilityCard(data.team_2, p2, true)
+    );
+
+    container.appendChild(row);
+
+    container.appendChild(
+        createElement(
+            "p",
+            "result-footnote",
+            data.note || "Probabilities are estimates, not guarantees."
+        )
+    );
+}
+
+
+// ============================================================
+// SYSTEM STATUS
+// ============================================================
+
+async function loadSystemStatus() {
+    const statusElement = $("system-status");
+
+    if (!statusElement) return;
+
+    try {
+        const data = await apiGet("/api/health");
+
+        statusElement.textContent =
+            data.status === "running"
+                ? `${data.total_models}/16 MODELS`
+                : `SYSTEM DEGRADED · ${data.total_models}/16`;
+
+    } catch (error) {
+        statusElement.textContent = "SYSTEM OFFLINE";
+        console.error("System status error:", error);
+    }
+}
+
+
+// ============================================================
+// INITIALIZATION
+// ============================================================
+
+document.addEventListener("DOMContentLoaded", async () => {
+    await loadSystemStatus();
+
+    console.info("WICKET-IQ public prediction frontend initialized.");
+});

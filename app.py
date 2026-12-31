@@ -1,316 +1,502 @@
 
-from flask import Flask, render_template, jsonify, request
-from flask_cors import CORS
-from pathlib import Path
-from datetime import datetime
-import pandas as pd
-import numpy as np
-import joblib
-import math
+from __future__ import annotations
 
-app = Flask(__name__)
-CORS(app)
+import logging
+import math
+import os
+import threading
+import time
+from collections import defaultdict, deque
+from pathlib import Path
+from typing import Any
+
+import joblib
+import numpy as np
+import pandas as pd
+from flask import Flask, jsonify, render_template, request
+from werkzeug.exceptions import RequestEntityTooLarge
+
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
 
 BASE_DIR = Path(__file__).resolve().parent
-MODEL_DIR = BASE_DIR / "models"
+MODEL_DIR = BASE_DIR / "models" / "multi_competition"
 FEATURE_DIR = BASE_DIR / "dataset" / "processed" / "features"
 
-# =========================================================
-# MODEL LOADING
-# =========================================================
+COMPETITIONS = ("IPL", "T20I", "BBL", "WPL")
+COMPETITIONS_LOWER = tuple(c.lower() for c in COMPETITIONS)
+
+TASKS = ("match_winner", "innings_score", "batter", "bowler")
 
 MODEL_FILES = {
-    "match_winner": "ipl_xgboost_model.pkl",
-    "innings_score": "ipl_innings_score_model.pkl",
-    "batter": "ipl_batter_prediction_model.pkl",
-    "bowler": "ipl_bowler_prediction_model.pkl"
+    c.lower(): {
+        "match_winner": f"{c.lower()}_match_winner_model.pkl",
+        "innings_score": f"{c.lower()}_innings_score_model.pkl",
+        "batter": f"{c.lower()}_batter_prediction_model.pkl",
+        "bowler": f"{c.lower()}_bowler_prediction_model.pkl",
+    }
+    for c in COMPETITIONS
 }
 
-models = {}
+DATA_FILES = {
+    "match_winner": "{competition}_training_dataset.parquet",
+    "innings_score": "{competition}_innings_prediction.parquet",
+    "batter": "{competition}_batter_prediction.parquet",
+    "bowler": "{competition}_bowler_prediction.parquet",
+}
 
-for name, filename in MODEL_FILES.items():
-    path = MODEL_DIR / filename
+MAX_REQUEST_BYTES = 16 * 1024
+RATE_LIMIT_REQUESTS = max(1, int(os.getenv("WICKET_RATE_LIMIT", "30")))
+RATE_LIMIT_WINDOW = max(1, int(os.getenv("WICKET_RATE_WINDOW", "60")))
 
-    try:
-        if path.exists():
-            models[name] = joblib.load(path)
-            print(f"[OK] Loaded model: {name}")
-        else:
-            print(f"[MISSING] Model: {filename}")
-    except Exception as error:
-        print(f"[ERROR] Loading {name}: {error}")
+DEBUG = os.getenv("WICKET_DEBUG", "0").strip() == "1"
 
+app = Flask(__name__)
+app.config.update(
+    MAX_CONTENT_LENGTH=MAX_REQUEST_BYTES,
+    JSON_SORT_KEYS=False,
+)
 
-# =========================================================
-# DATASET LOADING
-# =========================================================
-
-def load_dataset(filename):
-
-    path = FEATURE_DIR / filename
-
-    if not path.exists():
-        print(f"[MISSING] Dataset: {filename}")
-        return pd.DataFrame()
-
-    try:
-        df = pd.read_parquet(path)
-        print(f"[OK] Loaded {filename}: {df.shape}")
-        return df
-
-    except Exception as error:
-        print(f"[ERROR] Loading {filename}: {error}")
-        return pd.DataFrame()
+logging.basicConfig(level=logging.INFO)
+app.logger.setLevel(logging.INFO)
 
 
-batters_df = load_dataset("batter_features.parquet")
-bowlers_df = load_dataset("bowler_features.parquet")
-teams_df = load_dataset("team_features.parquet")
-matches_df = load_dataset("match_features.parquet")
+# ============================================================
+# RATE LIMITING
+# ============================================================
 
-team_form_df = load_dataset("ipl_team_form_features.parquet")
-
-if not team_form_df.empty:
-    team_form_df["match_date"] = pd.to_datetime(
-        team_form_df["match_date"],
-        errors="coerce"
-    )
-
-    team_form_df = team_form_df.dropna(
-        subset=["match_date", "team_1", "team_2", "winner"]
-    ).copy()
-
-    team_form_df = team_form_df.sort_values("match_date")
+_rate_lock = threading.Lock()
+_request_log: dict[str, deque] = defaultdict(deque)
 
 
-# =========================================================
-# HELPERS
-# =========================================================
-
-def clean_value(value):
-
-    if isinstance(value, np.generic):
-        value = value.item()
-
-    if isinstance(value, (float, np.floating)) and not math.isfinite(value):
-        return None
-
-    if pd.isna(value):
-        return None
-
-    if isinstance(value, pd.Timestamp):
-        return value.strftime("%Y-%m-%d")
-
-    return value
+def client_key() -> str:
+    # Do not trust arbitrary X-Forwarded-For headers.
+    return request.remote_addr or "unknown"
 
 
-def record_to_dict(record):
+def rate_limit_exceeded() -> bool:
+    now = time.monotonic()
+    cutoff = now - RATE_LIMIT_WINDOW
+    key = client_key()
 
-    return {
-        key: clean_value(value)
-        for key, value in record.items()
-    }
+    with _rate_lock:
+        events = _request_log[key]
+
+        while events and events[0] <= cutoff:
+            events.popleft()
+
+        if len(events) >= RATE_LIMIT_REQUESTS:
+            return True
+
+        events.append(now)
+
+        if len(_request_log) > 5000:
+            stale_keys = [
+                ip for ip, values in _request_log.items()
+                if not values or values[-1] <= cutoff
+            ]
+            for ip in stale_keys:
+                _request_log.pop(ip, None)
+
+    return False
 
 
-def get_player_dataset(role):
-
-    if role == "batter":
-        return batters_df
-
-    if role == "bowler":
-        return bowlers_df
+@app.before_request
+def enforce_api_rate_limit():
+    if request.path.startswith("/api/") and rate_limit_exceeded():
+        response = jsonify({
+            "success": False,
+            "error": "Too many requests. Please wait and try again.",
+        })
+        response.status_code = 429
+        response.headers["Retry-After"] = str(RATE_LIMIT_WINDOW)
+        return response
 
     return None
 
 
-def normalize_team_name(name):
-    return str(name).strip()
+# ============================================================
+# SECURITY HEADERS
+# ============================================================
+
+@app.after_request
+def add_security_headers(response):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = (
+        "camera=(), microphone=(), geolocation=()"
+    )
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+
+    if request.is_secure:
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=31536000; includeSubDomains"
+        )
+
+    if request.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+
+    return response
 
 
-# =========================================================
-# HISTORICAL TEAM STATISTICS
-# =========================================================
+# ============================================================
+# MODEL AND DATA STORAGE
+# ============================================================
 
-def get_team_history(team, venue, cutoff_date):
+models: dict[str, dict[str, dict]] = {}
+task_datasets: dict[str, dict[str, pd.DataFrame]] = {}
 
-    """
-    Return historical statistics using matches strictly before
-    the selected match date.
 
-    Historical rows are used only as prior information.
-    """
+def load_dataset(path: Path) -> pd.DataFrame:
+    if not path.is_file():
+        app.logger.warning("Dataset missing: %s", path.name)
+        return pd.DataFrame()
 
-    if team_form_df.empty:
-        raise ValueError("IPL team-form dataset is unavailable.")
+    try:
+        frame = pd.read_parquet(path)
+        app.logger.info("Loaded %s: %s", path.name, frame.shape)
+        return frame
+    except Exception:
+        app.logger.exception("Dataset loading failed: %s", path.name)
+        return pd.DataFrame()
 
-    history = team_form_df[
-        team_form_df["match_date"] < cutoff_date
-    ].copy()
 
-    team = normalize_team_name(team)
+def load_models() -> None:
+    app.logger.info("Loading WICKET-IQ models")
 
-    team_matches = history[
-        (history["team_1"] == team) |
-        (history["team_2"] == team)
-    ].copy()
+    for competition, files in MODEL_FILES.items():
+        models[competition] = {}
 
-    if team_matches.empty:
+        for task, filename in files.items():
+            path = MODEL_DIR / filename
 
-        return {
-            "recent5_win_rate": 0.5,
-            "historical_win_rate": 0.5,
-            "venue_win_rate": 0.5,
-            "rest_days": np.nan,
-            "previous_matches": 0
-        }
+            if not path.is_file():
+                app.logger.error("Missing model: %s", filename)
+                continue
 
-    team_matches["team_won"] = (
-        team_matches["winner"] == team
-    ).astype(int)
+            try:
+                # Only load trusted artifacts created by this project.
+                artifact = joblib.load(path)
 
-    team_matches = team_matches.sort_values("match_date")
+                if not isinstance(artifact, dict):
+                    raise ValueError("Invalid model artifact.")
 
-    recent = team_matches.tail(5)
+                if not isinstance(artifact.get("features"), list):
+                    raise ValueError("Model feature list is missing.")
 
-    recent5_win_rate = float(recent["team_won"].mean())
+                if artifact.get("model") is None:
+                    raise ValueError("Model estimator is missing.")
 
-    historical_win_rate = float(
-        team_matches["team_won"].mean()
+                if artifact.get("preprocessor") is None:
+                    raise ValueError("Model preprocessor is missing.")
+
+                models[competition][task] = artifact
+                app.logger.info(
+                    "Loaded %s / %s", competition.upper(), task
+                )
+
+            except Exception:
+                app.logger.exception("Could not load model: %s", filename)
+
+    total = sum(len(group) for group in models.values())
+    app.logger.info("Loaded %d of 16 models", total)
+
+
+def load_all_datasets() -> None:
+    for competition in COMPETITIONS_LOWER:
+        task_datasets[competition] = {}
+
+        for task, filename in DATA_FILES.items():
+            path = FEATURE_DIR / filename.format(
+                competition=competition
+            )
+            task_datasets[competition][task] = load_dataset(path)
+
+
+load_models()
+load_all_datasets()
+
+
+# ============================================================
+# VALIDATION HELPERS
+# ============================================================
+
+def normalize_competition(value: Any) -> str:
+    competition = str(value or "").strip().upper()
+
+    if competition not in COMPETITIONS:
+        raise ValueError("Choose a valid competition.")
+
+    return competition.lower()
+
+
+def get_model(competition: str, task: str) -> dict:
+    competition = normalize_competition(competition)
+
+    if task not in TASKS:
+        raise ValueError("Invalid prediction task.")
+
+    artifact = models.get(competition, {}).get(task)
+
+    if artifact is None:
+        raise ValueError(
+            f"The {competition.upper()} {task.replace('_', ' ')} "
+            "model is currently unavailable."
+        )
+
+    return artifact
+
+
+def get_task_data(competition: str, task: str) -> pd.DataFrame:
+    competition = normalize_competition(competition)
+    return task_datasets.get(competition, {}).get(
+        task, pd.DataFrame()
     )
 
-    venue_matches = team_matches[
-        team_matches["venue"].astype(str).str.strip()
-        == str(venue).strip()
+
+def get_features(artifact: dict) -> list[str]:
+    features = artifact.get("features")
+
+    if not isinstance(features, list) or not features:
+        raise ValueError("Invalid model feature configuration.")
+
+    return features
+
+
+def get_payload() -> dict:
+    if not request.is_json:
+        raise ValueError("Request must use JSON.")
+
+    payload = request.get_json(silent=True)
+
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid JSON request.")
+
+    return payload
+
+
+def required_text(
+    payload: dict,
+    key: str,
+    max_length: int = 160,
+) -> str:
+    value = payload.get(key)
+
+    if not isinstance(value, str):
+        raise ValueError(f"{key.replace('_', ' ').title()} is required.")
+
+    value = value.strip()
+
+    if not value:
+        raise ValueError(f"{key.replace('_', ' ').title()} is required.")
+
+    if len(value) > max_length:
+        raise ValueError(f"{key.replace('_', ' ').title()} is too long.")
+
+    return value
+
+
+def required_number(
+    payload: dict,
+    key: str,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float:
+    value = payload.get(key)
+
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f"{key.replace('_', ' ').title()} is invalid.")
+
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"{key.replace('_', ' ').title()} must be numeric."
+        )
+
+    if not math.isfinite(number):
+        raise ValueError(f"{key.replace('_', ' ').title()} is invalid.")
+
+    if minimum is not None and number < minimum:
+        raise ValueError(f"{key.replace('_', ' ').title()} is too small.")
+
+    if maximum is not None and number > maximum:
+        raise ValueError(f"{key.replace('_', ' ').title()} is too large.")
+
+    return number
+
+
+def required_integer(
+    payload: dict,
+    key: str,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int:
+    number = required_number(payload, key, minimum, maximum)
+
+    if not number.is_integer():
+        raise ValueError(
+            f"{key.replace('_', ' ').title()} must be a whole number."
+        )
+
+    return int(number)
+
+
+def validate_known_value(
+    df: pd.DataFrame,
+    column: str,
+    value: str,
+    label: str | None = None,
+) -> str:
+    if df.empty or column not in df.columns:
+        raise ValueError(
+            f"Reference data for {column.replace('_', ' ')} is unavailable."
+        )
+
+    known = set(
+        df[column]
+        .dropna()
+        .astype(str)
+        .str.strip()
+    )
+
+    if value not in known:
+        raise ValueError(
+            f"Choose a valid {label or column.replace('_', ' ')}."
+        )
+
+    return value
+
+
+def build_input_row(artifact: dict, values: dict) -> pd.DataFrame:
+    features = get_features(artifact)
+
+    missing = [
+        feature for feature in features
+        if feature not in values or values[feature] is None
     ]
 
-    venue_win_rate = (
-        float(venue_matches["team_won"].mean())
-        if len(venue_matches) > 0
-        else 0.5
+    if missing:
+        raise ValueError(
+            "Required model inputs are missing: " + ", ".join(missing)
+        )
+
+    return pd.DataFrame(
+        [{feature: values[feature] for feature in features}],
+        columns=features,
     )
 
-    last_match_date = team_matches["match_date"].max()
 
-    rest_days = (
-        cutoff_date - last_match_date
-    ).days
+def run_regression(
+    competition: str,
+    task: str,
+    values: dict,
+) -> float:
+    artifact = get_model(competition, task)
+    input_df = build_input_row(artifact, values)
+
+    transformed = artifact["preprocessor"].transform(input_df)
+    prediction = float(artifact["model"].predict(transformed)[0])
+
+    if not math.isfinite(prediction):
+        raise ValueError("The model returned an invalid prediction.")
+
+    return prediction
+
+
+# ============================================================
+# DROPDOWN OPTIONS
+# ============================================================
+
+def options_for(competition: str) -> dict:
+    frames = [
+        get_task_data(competition, task)
+        for task in TASKS
+    ]
+    frames = [frame for frame in frames if not frame.empty]
+
+    combined = (
+        pd.concat(frames, ignore_index=True, sort=False)
+        if frames else pd.DataFrame()
+    )
+
+    def unique(column: str) -> list[str]:
+        if column not in combined.columns:
+            return []
+
+        values = (
+            combined[column]
+            .dropna()
+            .astype(str)
+            .str.strip()
+        )
+
+        return sorted({
+            value for value in values
+            if value and value.lower() != "nan"
+        })
+
+    teams = set(unique("team_1"))
+    teams.update(unique("team_2"))
+    teams.update(unique("batting_team"))
+    teams.update(unique("opponent"))
 
     return {
-        "recent5_win_rate": recent5_win_rate,
-        "historical_win_rate": historical_win_rate,
-        "venue_win_rate": venue_win_rate,
-        "rest_days": float(max(rest_days, 0)),
-        "previous_matches": int(len(team_matches))
+        "success": True,
+        "competition": competition.upper(),
+        "teams": sorted(teams),
+        "seasons": unique("season"),
+        "venues": unique("venue"),
+        "cities": unique("city"),
+        "batters": unique("batter"),
+        "bowlers": unique("bowler"),
+        "toss_decisions": ["bat", "field"],
+        "innings": ["1", "2"],
     }
 
 
-def get_head_to_head(team_1, team_2, cutoff_date):
+# ============================================================
+# MATCH WINNER PREDICTION
+# ============================================================
 
-    history = team_form_df[
-        team_form_df["match_date"] < cutoff_date
-    ]
+def predict_match_winner(
+    competition: str,
+    payload: dict,
+) -> dict:
+    df = get_task_data(competition, "match_winner")
+    artifact = get_model(competition, "match_winner")
 
-    meetings = history[
-        (
-            (history["team_1"] == team_1) &
-            (history["team_2"] == team_2)
-        ) |
-        (
-            (history["team_1"] == team_2) &
-            (history["team_2"] == team_1)
-        )
-    ]
-
-    if meetings.empty:
-        return 0.5, 0
-
-    team_1_wins = int(
-        (meetings["winner"] == team_1).sum()
-    )
-
-    return (
-        team_1_wins / len(meetings),
-        int(len(meetings))
-    )
-
-
-# =========================================================
-# BUILD MATCH PREDICTION FEATURES
-# =========================================================
-
-def build_prediction_features(payload):
-
-    if team_form_df.empty:
-        raise ValueError("Team-form dataset unavailable.")
-
-    team_1 = normalize_team_name(payload["team_1"])
-    team_2 = normalize_team_name(payload["team_2"])
-
-    venue = str(payload["venue"]).strip()
-    city = str(payload["city"]).strip()
-
-    season = str(payload["season"]).strip()
-
-    toss_winner = normalize_team_name(
-        payload.get("toss_winner", team_1)
-    )
-
-    toss_decision = str(
-        payload.get("toss_decision", "field")
-    ).strip().lower()
-
-    if toss_decision not in ("bat", "field"):
-        raise ValueError("Toss decision must be bat or field.")
+    team_1 = required_text(payload, "team_1")
+    team_2 = required_text(payload, "team_2")
+    toss_winner = required_text(payload, "toss_winner")
+    toss_decision = required_text(payload, "toss_decision").lower()
+    season = required_text(payload, "season")
+    venue = required_text(payload, "venue")
+    city = required_text(payload, "city")
 
     if team_1 == team_2:
-        raise ValueError("Please select two different teams.")
+        raise ValueError("Team 1 and Team 2 must be different.")
 
     if toss_winner not in (team_1, team_2):
         raise ValueError("Toss winner must be one of the selected teams.")
 
-    # Historical data for the selected season must not include
-    # results from that season.
-    try:
-        season_year = int(season[:4])
-    except ValueError:
-        raise ValueError("Invalid season format.")
+    if toss_decision not in ("bat", "field"):
+        raise ValueError("Toss decision must be Bat or Field.")
 
-    cutoff_date = pd.Timestamp(
-        datetime(season_year, 1, 1)
-    )
+    for column, value in (
+        ("team_1", team_1),
+        ("team_2", team_2),
+        ("toss_winner", toss_winner),
+        ("season", season),
+        ("venue", venue),
+        ("city", city),
+    ):
+        validate_known_value(df, column, value)
 
-    history = team_form_df[
-        team_form_df["match_date"] < cutoff_date
-    ]
-
-    known_teams = set(history["team_1"].dropna())
-    known_teams.update(history["team_2"].dropna())
-
-    if team_1 not in known_teams:
-        raise ValueError(
-            f"No historical IPL records found for {team_1}."
-        )
-
-    if team_2 not in known_teams:
-        raise ValueError(
-            f"No historical IPL records found for {team_2}."
-        )
-
-    stats_1 = get_team_history(
-        team_1, venue, cutoff_date
-    )
-
-    stats_2 = get_team_history(
-        team_2, venue, cutoff_date
-    )
-
-    h2h_rate, h2h_matches = get_head_to_head(
-        team_1, team_2, cutoff_date
-    )
-
-    features = {
-
-        # Categorical features
+    values = {
         "team_1": team_1,
         "team_2": team_2,
         "toss_winner": toss_winner,
@@ -319,496 +505,730 @@ def build_prediction_features(payload):
         "venue": venue,
         "city": city,
         "match_type": "T20",
-
-        # Numeric features
-        "team_1_recent5_win_rate":
-            stats_1["recent5_win_rate"],
-
-        "team_2_recent5_win_rate":
-            stats_2["recent5_win_rate"],
-
-        "team_1_historical_win_rate":
-            stats_1["historical_win_rate"],
-
-        "team_2_historical_win_rate":
-            stats_2["historical_win_rate"],
-
-        "team_1_venue_win_rate":
-            stats_1["venue_win_rate"],
-
-        "team_2_venue_win_rate":
-            stats_2["venue_win_rate"],
-
-        "team_1_rest_days":
-            stats_1["rest_days"],
-
-        "team_2_rest_days":
-            stats_2["rest_days"],
-
-        "team_1_h2h_win_rate":
-            h2h_rate,
-
-        "team_1_previous_matches":
-            stats_1["previous_matches"],
-
-        "team_2_previous_matches":
-            stats_2["previous_matches"],
-
-        "h2h_previous_matches":
-            h2h_matches,
-
-        "team_1_previous_venue_matches":
-            int(
-                history[
-                    (
-                        (history["team_1"] == team_1) |
-                        (history["team_2"] == team_1)
-                    ) &
-                    (history["venue"].astype(str).str.strip() == venue)
-                ].shape[0]
-            ),
-
-        "team_2_previous_venue_matches":
-            int(
-                history[
-                    (
-                        (history["team_1"] == team_2) |
-                        (history["team_2"] == team_2)
-                    ) &
-                    (history["venue"].astype(str).str.strip() == venue)
-                ].shape[0]
-            )
     }
 
-    return features
+    input_df = build_input_row(artifact, values)
+    transformed = artifact["preprocessor"].transform(input_df)
+    model = artifact["model"]
+
+    predicted_class = int(model.predict(transformed)[0])
+    probabilities = model.predict_proba(transformed)[0]
+
+    class_probabilities = {
+        int(label): float(probability)
+        for label, probability in zip(model.classes_, probabilities)
+    }
+
+    team_1_probability = class_probabilities.get(1, 0.0)
+    team_2_probability = class_probabilities.get(0, 0.0)
+
+    return {
+        "success": True,
+        "competition": competition.upper(),
+        "task": "match_winner",
+        "team_1": team_1,
+        "team_2": team_2,
+        "predicted_winner": (
+            team_1 if predicted_class == 1 else team_2
+        ),
+        "team_1_win_probability": round(
+            team_1_probability * 100, 2
+        ),
+        "team_2_win_probability": round(
+            team_2_probability * 100, 2
+        ),
+        "note": (
+            "Model-estimated probabilities, not guarantees. "
+            "The model uses the supplied toss and match context."
+        ),
+    }
 
 
-# =========================================================
-# HOME
-# =========================================================
+# ============================================================
+# INNINGS SCORE PREDICTION
+# ============================================================
+
+def predict_innings_score(
+    competition: str,
+    payload: dict,
+) -> dict:
+    df = get_task_data(competition, "innings_score")
+
+    season = required_text(payload, "season")
+    venue = required_text(payload, "venue")
+    city = required_text(payload, "city")
+    batting_team = required_text(payload, "batting_team")
+
+    innings = required_integer(payload, "innings", 1, 2)
+    overs_completed = required_integer(
+        payload, "overs_completed", 0, 20
+    )
+    balls_in_over = required_integer(
+        payload, "balls_in_over", 0, 5
+    )
+
+    if overs_completed == 20 and balls_in_over > 0:
+        raise ValueError("An innings cannot exceed 20 overs.")
+
+    legal_balls = overs_completed * 6 + balls_in_over
+
+    if legal_balls == 0:
+        raise ValueError("Enter at least one legal ball.")
+
+    runs = required_integer(payload, "runs_so_far", 0, 400)
+    wickets = required_integer(payload, "wickets_so_far", 0, 10)
+    batter_runs = required_integer(
+        payload, "batter_runs_so_far", 0, runs
+    )
+    extras = required_integer(payload, "extras_so_far", 0, runs)
+    fours = required_integer(payload, "fours_so_far", 0, 40)
+    sixes = required_integer(payload, "sixes_so_far", 0, 30)
+    wides = required_integer(payload, "wides_so_far", 0, 50)
+    no_balls = required_integer(payload, "no_balls_so_far", 0, 30)
+
+    if batter_runs + extras != runs:
+        raise ValueError(
+            "Batter runs plus extras must equal the current score."
+        )
+
+    if fours * 4 + sixes * 6 > batter_runs:
+        raise ValueError(
+            "Boundary runs cannot exceed batter runs."
+        )
+
+    if wickets >= 10 and legal_balls < 120:
+        # An all-out innings can end before 20 overs.
+        balls_remaining = 0
+    else:
+        balls_remaining = max(0, 120 - legal_balls)
+
+    for column, value in (
+        ("season", season),
+        ("venue", venue),
+        ("city", city),
+        ("batting_team", batting_team),
+    ):
+        validate_known_value(df, column, value)
+
+    current_run_rate = (runs * 6.0) / legal_balls
+    wickets_remaining = max(0, 10 - wickets)
+
+    # Do not add wides/no-balls to snapshot_balls without confirming
+    # the original feature-generation definition.
+    snapshot_balls = legal_balls
+
+    values = {
+        "season": season,
+        "venue": venue,
+        "city": city,
+        "batting_team": batting_team,
+        "innings": innings,
+        "snapshot_balls": snapshot_balls,
+        "legal_balls": legal_balls,
+        "runs_so_far": runs,
+        "wickets_so_far": wickets,
+        "batter_runs_so_far": batter_runs,
+        "extras_so_far": extras,
+        "fours_so_far": fours,
+        "sixes_so_far": sixes,
+        "wides_so_far": wides,
+        "no_balls_so_far": no_balls,
+        "current_run_rate": current_run_rate,
+        "balls_remaining": balls_remaining,
+        "wickets_remaining": wickets_remaining,
+    }
+
+    prediction = run_regression(
+        competition, "innings_score", values
+    )
+
+    return {
+        "success": True,
+        "competition": competition.upper(),
+        "task": "innings_score",
+        "prediction": round(prediction, 2),
+        "current_score": runs,
+        "legal_balls": legal_balls,
+        "current_run_rate": round(current_run_rate, 2),
+        "note": (
+            "Estimated final innings score. The estimate assumes "
+            "a standard 20-over T20 innings."
+        ),
+    }
+
+
+# ============================================================
+# PLAYER HISTORICAL FEATURES
+# ============================================================
+
+BATTER_NUMERIC_FEATURES = (
+    "previous_innings",
+    "previous_matches",
+    "historical_runs",
+    "historical_balls",
+    "historical_average",
+    "historical_strike_rate",
+    "recent5_average",
+    "recent5_strike_rate",
+    "recent5_innings",
+)
+
+BOWLER_NUMERIC_FEATURES = (
+    "previous_innings",
+    "previous_matches",
+    "historical_wickets",
+    "historical_runs_conceded",
+    "historical_balls",
+    "historical_economy",
+    "historical_average",
+    "historical_strike_rate",
+    "recent5_wickets",
+    "recent5_economy",
+)
+
+
+def latest_player_history(
+    competition: str,
+    role: str,
+    player: str,
+) -> pd.Series:
+    df = get_task_data(competition, role)
+    player_column = "batter" if role == "batter" else "bowler"
+
+    if df.empty or player_column not in df.columns:
+        raise ValueError("Player history is unavailable.")
+
+    matching = df[
+        df[player_column].astype(str).str.strip() == player
+    ].copy()
+
+    if matching.empty:
+        raise ValueError("Player was not found in this competition.")
+
+    if "match_date" in matching.columns:
+        matching["__sort_date"] = pd.to_datetime(
+            matching["match_date"],
+            errors="coerce",
+        )
+        matching = matching.sort_values(
+            "__sort_date",
+            kind="stable",
+            na_position="first",
+        )
+
+    return matching.iloc[-1]
+
+
+def player_context(
+    competition: str,
+    role: str,
+    payload: dict,
+) -> dict:
+    df = get_task_data(competition, role)
+
+    player_column = "batter" if role == "batter" else "bowler"
+
+    player = required_text(payload, player_column)
+    batting_team = required_text(payload, "batting_team")
+    opponent = required_text(payload, "opponent")
+    season = required_text(payload, "season")
+    venue = required_text(payload, "venue")
+    city = required_text(payload, "city")
+    innings = required_integer(payload, "innings", 1, 2)
+
+    if batting_team == opponent:
+        raise ValueError("Team and opponent must be different.")
+
+    for column, value in (
+        (player_column, player),
+        ("batting_team", batting_team),
+        ("opponent", opponent),
+        ("season", season),
+        ("venue", venue),
+        ("city", city),
+    ):
+        validate_known_value(df, column, value)
+
+    history = latest_player_history(
+        competition, role, player
+    )
+
+    values = {
+        "season": season,
+        "venue": venue,
+        "city": city,
+        "batting_team": batting_team,
+        "opponent": opponent,
+        player_column: player,
+        "innings": innings,
+    }
+
+    numeric_features = (
+        BATTER_NUMERIC_FEATURES
+        if role == "batter"
+        else BOWLER_NUMERIC_FEATURES
+    )
+
+    for feature in numeric_features:
+        if feature not in history.index:
+            raise ValueError(
+                f"Historical feature '{feature}' is unavailable."
+            )
+
+        value = pd.to_numeric(
+            history[feature], errors="coerce"
+        )
+
+        if pd.isna(value) or not math.isfinite(float(value)):
+            raise ValueError(
+                f"Historical feature '{feature}' is invalid."
+            )
+
+        values[feature] = float(value)
+
+    return values
+
+
+def predict_player(
+    competition: str,
+    role: str,
+    payload: dict,
+) -> dict:
+    values = player_context(
+        competition, role, payload
+    )
+
+    prediction = run_regression(
+        competition, role, values
+    )
+
+    prediction = max(0.0, prediction)
+
+    if role == "batter":
+        unit = "runs"
+        label = "estimated_runs"
+    else:
+        unit = "wickets"
+        label = "estimated_wickets"
+
+    return {
+        "success": True,
+        "competition": competition.upper(),
+        "task": role,
+        "prediction": round(prediction, 2),
+        "unit": unit,
+        label: round(prediction, 2),
+        "note": (
+            "Historical player features are taken from the latest "
+            "available pre-match record in the dataset. Newer "
+            "performances not present in the dataset are not included. "
+            "This is a model estimate, not a guarantee."
+        ),
+    }
+
+
+# ============================================================
+# MAIN ROUTES
+# ============================================================
 
 @app.route("/")
 def home():
     return render_template("index.html")
 
 
-@app.route("/api/health")
+@app.route("/api/health", methods=["GET"])
 def health():
+    loaded = {
+        competition.upper(): list(task_models.keys())
+        for competition, task_models in models.items()
+    }
+
+    total = sum(len(items) for items in loaded.values())
 
     return jsonify({
-        "status": "running",
+        "status": "running" if total == 16 else "degraded",
         "application": "WICKET-IQ",
-        "loaded_models": list(models.keys()),
-        "total_models": len(models)
+        "competitions": list(COMPETITIONS),
+        "loaded_models": loaded,
+        "total_models": total,
+        "expected_models": 16,
     })
 
 
-@app.route("/api/models")
+@app.route("/api/models", methods=["GET"])
 def model_status():
-
     return jsonify({
-        name: name in models
-        for name in MODEL_FILES
-    })
-
-
-# =========================================================
-# COMPETITIONS
-# =========================================================
-
-@app.route("/api/competitions")
-def competitions():
-
-    values = set()
-
-    for df in [batters_df, bowlers_df, teams_df]:
-
-        if not df.empty and "competition" in df.columns:
-            values.update(df["competition"].dropna().unique())
-
-    return jsonify(sorted(values))
-
-
-# =========================================================
-# MATCH PREDICTION OPTIONS
-# =========================================================
-
-@app.route("/api/prediction/options")
-def prediction_options():
-
-    if team_form_df.empty:
-        return jsonify({
-            "error": "Team-form dataset unavailable."
-        }), 503
-
-    # The current winner model is IPL-only.
-    teams = sorted(
-        set(team_form_df["team_1"].dropna()) |
-        set(team_form_df["team_2"].dropna())
-    )
-
-    venues = sorted(
-        team_form_df["venue"].dropna().unique().tolist()
-    )
-
-    cities = sorted(
-        team_form_df["city"].dropna().unique().tolist()
-    )
-
-    seasons = sorted(
-        team_form_df["season"].dropna().astype(str).unique().tolist()
-    )
-
-    return jsonify({
-        "competitions": ["IPL"],
-        "teams": teams,
-        "venues": venues,
-        "cities": cities,
-        "seasons": seasons,
-        "toss_decisions": ["bat", "field"],
-        "model_competition": "IPL"
-    })
-
-
-# =========================================================
-# MATCH WINNER PREDICTION
-# =========================================================
-
-@app.route("/api/predict/match", methods=["POST"])
-def predict_match():
-
-    if "match_winner" not in models:
-        return jsonify({
-            "error": "Match winner model is unavailable."
-        }), 503
-
-    payload = request.get_json(silent=True) or {}
-
-    required = [
-        "team_1",
-        "team_2",
-        "season",
-        "venue",
-        "city",
-        "toss_winner",
-        "toss_decision"
-    ]
-
-    missing = [
-        field for field in required
-        if not str(payload.get(field, "")).strip()
-    ]
-
-    if missing:
-        return jsonify({
-            "error": "Missing required fields.",
-            "missing_fields": missing
-        }), 400
-
-    try:
-
-        artifact = models["match_winner"]
-
-        features = build_prediction_features(payload)
-
-        feature_columns = artifact["features"]
-
-        input_df = pd.DataFrame(
-            [features],
-            columns=feature_columns
-        )
-
-        transformed = artifact["preprocessor"].transform(
-            input_df
-        )
-
-        classifier = artifact["model"]
-
-        probabilities = classifier.predict_proba(transformed)[0]
-
-        class_probabilities = {
-            int(label): float(probability)
-            for label, probability in zip(
-                classifier.classes_,
-                probabilities
-            )
+        competition.upper(): {
+            task: task in models.get(competition, {})
+            for task in TASKS
         }
-
-        # Training script confirms:
-        # 1 = Team 1 wins
-        # 0 = Team 2 wins
-
-        team_1_probability = class_probabilities[1]
-        team_2_probability = class_probabilities[0]
-
-        predicted_class = int(
-            classifier.predict(transformed)[0]
-        )
-
-        predicted_winner = (
-            features["team_1"]
-            if predicted_class == 1
-            else features["team_2"]
-        )
-
-        return jsonify({
-
-            "success": True,
-
-            "competition": "IPL",
-
-            "team_1": features["team_1"],
-            "team_2": features["team_2"],
-
-            "team_1_win_probability": round(
-                team_1_probability * 100, 2
-            ),
-
-            "team_2_win_probability": round(
-                team_2_probability * 100, 2
-            ),
-
-            "predicted_winner": predicted_winner,
-
-            "model": "XGBoost",
-
-            "model_accuracy": 53.85,
-
-            "historical_features": {
-
-                "team_1_recent5_win_rate":
-                    round(features["team_1_recent5_win_rate"], 3),
-
-                "team_2_recent5_win_rate":
-                    round(features["team_2_recent5_win_rate"], 3),
-
-                "team_1_historical_win_rate":
-                    round(features["team_1_historical_win_rate"], 3),
-
-                "team_2_historical_win_rate":
-                    round(features["team_2_historical_win_rate"], 3),
-
-                "head_to_head_matches":
-                    features["h2h_previous_matches"]
-
-            },
-
-            "note": (
-                "Probabilities are model estimates, not guarantees. "
-                "This model was trained and evaluated on historical IPL data."
-            )
-
-        })
-
-    except ValueError as error:
-
-        return jsonify({
-            "error": str(error)
-        }), 400
-
-    except Exception as error:
-
-        app.logger.exception("Match prediction failed")
-
-        return jsonify({
-            "error": "Prediction failed. Check backend logs.",
-            "details": str(error)
-        }), 500
-
-
-# =========================================================
-# PLAYER SEARCH
-# =========================================================
-
-@app.route("/api/players")
-def search_players():
-
-    role = request.args.get("role", "batter").lower()
-    competition = request.args.get("competition", "IPL").upper()
-    query = request.args.get("q", "").strip().lower()
-
-    df = get_player_dataset(role)
-
-    if df is None:
-        return jsonify({"error": "Invalid player role"}), 400
-
-    if df.empty:
-        return jsonify({"error": "Player dataset unavailable"}), 503
-
-    filtered = df[
-        df["competition"].str.upper() == competition
-    ]
-
-    name_column = "batter" if role == "batter" else "bowler"
-
-    if query:
-
-        filtered = filtered[
-            filtered[name_column].str.lower().str.contains(
-                query, regex=False, na=False
-            )
-        ]
-
-    sort_column = (
-        "total_runs" if role == "batter" else "wickets"
-    )
-
-    filtered = filtered.sort_values(
-        sort_column,
-        ascending=False
-    )
-
-    results = [
-        record_to_dict(row)
-        for _, row in filtered.head(50).iterrows()
-    ]
-
-    return jsonify({
-        "role": role,
-        "competition": competition,
-        "count": len(filtered),
-        "players": results
+        for competition in COMPETITIONS_LOWER
     })
 
 
-# =========================================================
-# PLAYER PROFILE
-# =========================================================
-
-@app.route("/api/player/<role>/<path:name>")
-def player_profile(role, name):
-
-    role = role.lower()
-    competition = request.args.get("competition", "IPL").upper()
-
-    df = get_player_dataset(role)
-
-    if df is None:
-        return jsonify({"error": "Invalid player role"}), 400
-
-    if df.empty:
-        return jsonify({"error": "Player dataset unavailable"}), 503
-
-    name_column = "batter" if role == "batter" else "bowler"
-
-    result = df[
-        (df["competition"].str.upper() == competition) &
-        (df[name_column].str.lower() == name.lower())
-    ]
-
-    if result.empty:
-        return jsonify({"error": "Player not found"}), 404
-
-    return jsonify(record_to_dict(result.iloc[0]))
-
-
-# =========================================================
-# PLAYER COMPARISON
-# =========================================================
-
-@app.route("/api/compare")
-def compare_players():
-
-    role = request.args.get("role", "batter").lower()
-    competition = request.args.get("competition", "IPL").upper()
-
-    player1 = request.args.get("player1", "").strip()
-    player2 = request.args.get("player2", "").strip()
-
-    df = get_player_dataset(role)
-
-    if df is None:
-        return jsonify({"error": "Invalid player role"}), 400
-
-    if df.empty:
-        return jsonify({"error": "Player dataset unavailable"}), 503
-
-    name_column = "batter" if role == "batter" else "bowler"
-
-    filtered = df[
-        df["competition"].str.upper() == competition
-    ]
-
-    first = filtered[
-        filtered[name_column].str.lower() == player1.lower()
-    ]
-
-    second = filtered[
-        filtered[name_column].str.lower() == player2.lower()
-    ]
-
-    if first.empty or second.empty:
-        return jsonify({"error": "One or both players not found"}), 404
-
-    return jsonify({
-        "role": role,
-        "competition": competition,
-        "player1": record_to_dict(first.iloc[0]),
-        "player2": record_to_dict(second.iloc[0])
-    })
-
-
-# =========================================================
-# TEAM ANALYTICS
-# =========================================================
-
-@app.route("/api/teams")
-def team_analytics():
-
-    if teams_df.empty:
-        return jsonify({"error": "Team dataset unavailable"}), 503
-
-    competition = request.args.get("competition", "IPL").upper()
-
-    filtered = teams_df[
-        teams_df["competition"].str.upper() == competition
-    ]
-
-    filtered = filtered.sort_values(
-        "average_score",
-        ascending=False
-    )
-
+@app.route("/api/competitions", methods=["GET"])
+def competitions():
     return jsonify([
-        record_to_dict(row)
-        for _, row in filtered.iterrows()
+        competition.upper()
+        for competition in COMPETITIONS_LOWER
+        if models.get(competition)
     ])
 
 
-# =========================================================
-# MATCH DATA
-# =========================================================
+@app.route("/api/prediction/options", methods=["GET"])
+def prediction_options():
+    try:
+        competition = normalize_competition(
+            request.args.get("competition", "IPL")
+        )
+        return jsonify(options_for(competition))
 
-@app.route("/api/matches")
-def match_analytics():
+    except ValueError as error:
+        return jsonify({
+            "success": False,
+            "error": str(error),
+        }), 400
 
-    if matches_df.empty:
-        return jsonify({"error": "Match dataset unavailable"}), 503
 
-    competition = request.args.get("competition", "IPL").upper()
+@app.route(
+    "/api/prediction/schema/<competition>/<task>",
+    methods=["GET"],
+)
+def prediction_schema(competition: str, task: str):
+    try:
+        artifact = get_model(competition, task)
 
-    filtered = matches_df[
-        matches_df["competition"].str.upper() == competition
-    ]
+        return jsonify({
+            "success": True,
+            "competition": competition.upper(),
+            "task": task,
+            "features": get_features(artifact),
+        })
 
-    return jsonify({
-        "competition": competition,
-        "total_matches": len(filtered),
-        "matches": [
-            record_to_dict(row)
-            for _, row in filtered.head(100).iterrows()
+    except ValueError as error:
+        return jsonify({
+            "success": False,
+            "error": str(error),
+        }), 400
+
+
+@app.route(
+    "/api/predict/<competition>/<task>",
+    methods=["POST"],
+)
+def predict(competition: str, task: str):
+    try:
+        competition = normalize_competition(competition)
+
+        if task not in TASKS:
+            raise ValueError("Invalid prediction task.")
+
+        payload = get_payload()
+
+        if task == "match_winner":
+            result = predict_match_winner(
+                competition, payload
+            )
+        elif task == "innings_score":
+            result = predict_innings_score(
+                competition, payload
+            )
+        else:
+            result = predict_player(
+                competition, task, payload
+            )
+
+        return jsonify(result)
+
+    except ValueError as error:
+        return jsonify({
+            "success": False,
+            "error": str(error),
+        }), 400
+
+    except Exception:
+        app.logger.exception("Prediction request failed")
+        return jsonify({
+            "success": False,
+            "error": "Prediction could not be completed. Please try again.",
+        }), 500
+
+
+@app.route("/api/predict/match", methods=["POST"])
+def predict_match_legacy():
+    try:
+        payload = get_payload()
+        competition = normalize_competition(
+            payload.get("competition", "IPL")
+        )
+
+        return jsonify(
+            predict_match_winner(competition, payload)
+        )
+
+    except ValueError as error:
+        return jsonify({
+            "success": False,
+            "error": str(error),
+        }), 400
+
+    except Exception:
+        app.logger.exception("Legacy prediction failed")
+        return jsonify({
+            "success": False,
+            "error": "Prediction could not be completed.",
+        }), 500
+
+
+# ============================================================
+# PLAYER SEARCH AND PROFILE
+# ============================================================
+
+@app.route("/api/players", methods=["GET"])
+def search_players():
+    try:
+        competition = normalize_competition(
+            request.args.get("competition", "IPL")
+        )
+
+        role = request.args.get(
+            "role", "batter"
+        ).strip().lower()
+
+        if role not in ("batter", "bowler"):
+            raise ValueError("Role must be batter or bowler.")
+
+        df = get_task_data(competition, role)
+        player_column = "batter" if role == "batter" else "bowler"
+
+        if df.empty or player_column not in df.columns:
+            return jsonify({
+                "success": False,
+                "error": "Player dataset is unavailable.",
+            }), 503
+
+        query = request.args.get("q", "").strip().lower()[:80]
+
+        names = (
+            df[player_column]
+            .dropna()
+            .astype(str)
+            .str.strip()
+            .drop_duplicates()
+        )
+
+        if query:
+            names = names[
+                names.str.lower().str.contains(
+                    query, regex=False
+                )
+            ]
+
+        return jsonify({
+            "success": True,
+            "competition": competition.upper(),
+            "role": role,
+            "players": sorted(names.head(100).tolist()),
+        })
+
+    except ValueError as error:
+        return jsonify({
+            "success": False,
+            "error": str(error),
+        }), 400
+
+
+@app.route("/api/player/<role>/<path:name>", methods=["GET"])
+def player_profile(role: str, name: str):
+    try:
+        competition = normalize_competition(
+            request.args.get("competition", "IPL")
+        )
+
+        role = role.lower()
+
+        if role not in ("batter", "bowler"):
+            raise ValueError("Invalid player role.")
+
+        df = get_task_data(competition, role)
+
+        player_column = "batter" if role == "batter" else "bowler"
+        target_column = (
+            "runs_scored" if role == "batter"
+            else "wickets_taken"
+        )
+
+        if player_column not in df.columns:
+            raise ValueError("Player data is unavailable.")
+
+        if target_column not in df.columns:
+            raise ValueError("Performance data is unavailable.")
+
+        rows = df[
+            df[player_column].astype(str).str.casefold()
+            == name.strip().casefold()
         ]
-    })
+
+        if rows.empty:
+            return jsonify({
+                "success": False,
+                "error": "Player not found.",
+            }), 404
+
+        return jsonify({
+            "success": True,
+            "name": name,
+            "role": role,
+            "competition": competition.upper(),
+            "innings": int(len(rows)),
+            "total_performance": float(
+                rows[target_column].sum()
+            ),
+            "average_performance": float(
+                rows[target_column].mean()
+            ),
+        })
+
+    except ValueError as error:
+        return jsonify({
+            "success": False,
+            "error": str(error),
+        }), 400
 
 
-# =========================================================
-# RUN
-# =========================================================
+@app.route("/api/compare", methods=["GET"])
+def compare_players():
+    try:
+        competition = normalize_competition(
+            request.args.get("competition", "IPL")
+        )
+
+        role = request.args.get(
+            "role", "batter"
+        ).lower()
+
+        player1 = request.args.get("player1", "").strip()
+        player2 = request.args.get("player2", "").strip()
+
+        if role not in ("batter", "bowler"):
+            raise ValueError("Role must be batter or bowler.")
+
+        if not player1 or not player2:
+            raise ValueError("Provide both player names.")
+
+        df = get_task_data(competition, role)
+
+        player_column = "batter" if role == "batter" else "bowler"
+        target_column = (
+            "runs_scored" if role == "batter"
+            else "wickets_taken"
+        )
+
+        if player_column not in df.columns:
+            raise ValueError("Player data is unavailable.")
+
+        if target_column not in df.columns:
+            raise ValueError("Performance data is unavailable.")
+
+        def summarize(name: str):
+            rows = df[
+                df[player_column].astype(str).str.casefold()
+                == name.casefold()
+            ]
+
+            if rows.empty:
+                return None
+
+            return {
+                "name": name,
+                "innings": int(len(rows)),
+                "total_performance": float(
+                    rows[target_column].sum()
+                ),
+                "average_performance": float(
+                    rows[target_column].mean()
+                ),
+            }
+
+        first = summarize(player1)
+        second = summarize(player2)
+
+        if first is None or second is None:
+            return jsonify({
+                "success": False,
+                "error": "One or both players were not found.",
+            }), 404
+
+        return jsonify({
+            "success": True,
+            "competition": competition.upper(),
+            "role": role,
+            "player1": first,
+            "player2": second,
+        })
+
+    except ValueError as error:
+        return jsonify({
+            "success": False,
+            "error": str(error),
+        }), 400
+
+
+# ============================================================
+# ERROR HANDLERS
+# ============================================================
+
+@app.errorhandler(RequestEntityTooLarge)
+def handle_large_request(_error):
+    return jsonify({
+        "success": False,
+        "error": "Request is too large.",
+    }), 413
+
+
+@app.errorhandler(404)
+def handle_not_found(_error):
+    if request.path.startswith("/api/"):
+        return jsonify({
+            "success": False,
+            "error": "API endpoint not found.",
+        }), 404
+
+    return "Page not found.", 404
+
+
+@app.errorhandler(405)
+def handle_method_not_allowed(_error):
+    if request.path.startswith("/api/"):
+        return jsonify({
+            "success": False,
+            "error": "Method not allowed.",
+        }), 405
+
+    return "Method not allowed.", 405
+
+
+@app.errorhandler(500)
+def handle_internal_error(_error):
+    app.logger.exception("Internal server error")
+
+    if request.path.startswith("/api/"):
+        return jsonify({
+            "success": False,
+            "error": "An internal server error occurred.",
+        }), 500
+
+    return "Internal server error.", 500
+
+
+# ============================================================
+# START SERVER
+# ============================================================
 
 if __name__ == "__main__":
-
     app.run(
-        host="0.0.0.0",
-        port=5000,
-        debug=True
+        host="127.0.0.1",
+        port=int(os.getenv("PORT", "5000")),
+        debug=DEBUG,
+        threaded=True,
     )
