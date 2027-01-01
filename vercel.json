@@ -1,1 +1,8 @@
-{}
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "app.py": {
+      "excludeFiles": "{frontend/**,backend/**,src/**,notebooks/**,reports/**,logs/**,configs/**,**/__pycache__/**,**/*.pyc,**/*.ipynb,app_before_memory_optimization.py}"
+    }
+  }
+}
