@@ -6,7 +6,7 @@ import math
 import os
 import threading
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from typing import Any
 
@@ -143,81 +143,151 @@ def add_security_headers(response):
 
 
 # ============================================================
-# MODEL AND DATA STORAGE
+# MODEL AND DATA STORAGE — LAZY LOADING
 # ============================================================
 
-models: dict[str, dict[str, dict]] = {}
-task_datasets: dict[str, dict[str, pd.DataFrame]] = {}
+# Only the most recently used model and dataset are retained.
+# This avoids loading all 16 model artifacts and 16 Parquet files at startup.
+MODEL_CACHE_LIMIT = max(1, int(os.getenv("WICKET_MODEL_CACHE", "1")))
+DATASET_CACHE_LIMIT = max(1, int(os.getenv("WICKET_DATASET_CACHE", "1")))
+
+models: OrderedDict[tuple[str, str], dict] = OrderedDict()
+task_datasets: OrderedDict[tuple[str, str], pd.DataFrame] = OrderedDict()
+
+_model_lock = threading.RLock()
+_dataset_lock = threading.RLock()
 
 
 def load_dataset(path: Path) -> pd.DataFrame:
+    """Load one Parquet dataset. Empty frames indicate a missing/unreadable file."""
     if not path.is_file():
         app.logger.warning("Dataset missing: %s", path.name)
         return pd.DataFrame()
 
     try:
         frame = pd.read_parquet(path)
-        app.logger.info("Loaded %s: %s", path.name, frame.shape)
+        app.logger.info("Loaded dataset %s: %s", path.name, frame.shape)
         return frame
     except Exception:
         app.logger.exception("Dataset loading failed: %s", path.name)
         return pd.DataFrame()
 
 
-def load_models() -> None:
-    app.logger.info("Loading WICKET-IQ models")
+def get_model(competition: str, task: str) -> dict:
+    """Load and cache a model only when an endpoint needs it."""
+    competition = normalize_competition(competition)
 
-    for competition, files in MODEL_FILES.items():
-        models[competition] = {}
+    if task not in TASKS:
+        raise ValueError("Invalid prediction task.")
 
-        for task, filename in files.items():
-            path = MODEL_DIR / filename
+    key = (competition, task)
 
-            if not path.is_file():
-                app.logger.error("Missing model: %s", filename)
-                continue
+    with _model_lock:
+        cached = models.get(key)
+        if cached is not None:
+            models.move_to_end(key)
+            return cached
 
-            try:
-                # Only load trusted artifacts created by this project.
-                artifact = joblib.load(path)
+        filename = MODEL_FILES[competition][task]
+        path = MODEL_DIR / filename
 
-                if not isinstance(artifact, dict):
-                    raise ValueError("Invalid model artifact.")
-
-                if not isinstance(artifact.get("features"), list):
-                    raise ValueError("Model feature list is missing.")
-
-                if artifact.get("model") is None:
-                    raise ValueError("Model estimator is missing.")
-
-                if artifact.get("preprocessor") is None:
-                    raise ValueError("Model preprocessor is missing.")
-
-                models[competition][task] = artifact
-                app.logger.info(
-                    "Loaded %s / %s", competition.upper(), task
-                )
-
-            except Exception:
-                app.logger.exception("Could not load model: %s", filename)
-
-    total = sum(len(group) for group in models.values())
-    app.logger.info("Loaded %d of 16 models", total)
-
-
-def load_all_datasets() -> None:
-    for competition in COMPETITIONS_LOWER:
-        task_datasets[competition] = {}
-
-        for task, filename in DATA_FILES.items():
-            path = FEATURE_DIR / filename.format(
-                competition=competition
+        if not path.is_file():
+            raise ValueError(
+                f"The {competition.upper()} {task.replace('_', ' ')} "
+                "model is currently unavailable."
             )
-            task_datasets[competition][task] = load_dataset(path)
+
+        app.logger.info(
+            "Lazy-loading model: %s / %s", competition.upper(), task
+        )
+
+        try:
+            # Only load trusted artifacts created by this project.
+            artifact = joblib.load(path)
+
+            if not isinstance(artifact, dict):
+                raise ValueError("Invalid model artifact.")
+            if not isinstance(artifact.get("features"), list):
+                raise ValueError("Model feature list is missing.")
+            if artifact.get("model") is None:
+                raise ValueError("Model estimator is missing.")
+            if artifact.get("preprocessor") is None:
+                raise ValueError("Model preprocessor is missing.")
+        except Exception as error:
+            app.logger.exception("Could not load model: %s", filename)
+            raise ValueError(
+                f"The {competition.upper()} {task.replace('_', ' ')} "
+                "model could not be loaded."
+            ) from error
+
+        models[key] = artifact
+        models.move_to_end(key)
+
+        while len(models) > MODEL_CACHE_LIMIT:
+            removed_key, _ = models.popitem(last=False)
+            app.logger.info("Evicted model from cache: %s", removed_key)
+
+        return artifact
 
 
-load_models()
-load_all_datasets()
+def get_task_data(competition: str, task: str) -> pd.DataFrame:
+    """Load and cache one dataset only when an endpoint needs it."""
+    competition = normalize_competition(competition)
+
+    if task not in TASKS:
+        raise ValueError("Invalid prediction task.")
+
+    key = (competition, task)
+
+    with _dataset_lock:
+        cached = task_datasets.get(key)
+        if cached is not None:
+            task_datasets.move_to_end(key)
+            return cached
+
+        filename = DATA_FILES[task].format(competition=competition)
+        path = FEATURE_DIR / filename
+
+        app.logger.info(
+            "Lazy-loading dataset: %s / %s", competition.upper(), task
+        )
+        frame = load_dataset(path)
+
+        if frame.empty:
+            raise ValueError(
+                f"Reference dataset for {competition.upper()} "
+                f"{task.replace('_', ' ')} is unavailable."
+            )
+
+        task_datasets[key] = frame
+        task_datasets.move_to_end(key)
+
+        while len(task_datasets) > DATASET_CACHE_LIMIT:
+            removed_key, _ = task_datasets.popitem(last=False)
+            app.logger.info("Evicted dataset from cache: %s", removed_key)
+
+        return frame
+
+
+def available_model_count() -> int:
+    """Count model files on disk without loading model objects into RAM."""
+    return sum(
+        1
+        for files in MODEL_FILES.values()
+        for filename in files.values()
+        if (MODEL_DIR / filename).is_file()
+    )
+
+
+def available_model_status() -> dict[str, dict[str, bool]]:
+    """Report model-file availability, not whether models are in RAM."""
+    return {
+        competition.upper(): {
+            task: (MODEL_DIR / filename).is_file()
+            for task, filename in files.items()
+        }
+        for competition, files in MODEL_FILES.items()
+    }
 
 
 # ============================================================
@@ -231,30 +301,6 @@ def normalize_competition(value: Any) -> str:
         raise ValueError("Choose a valid competition.")
 
     return competition.lower()
-
-
-def get_model(competition: str, task: str) -> dict:
-    competition = normalize_competition(competition)
-
-    if task not in TASKS:
-        raise ValueError("Invalid prediction task.")
-
-    artifact = models.get(competition, {}).get(task)
-
-    if artifact is None:
-        raise ValueError(
-            f"The {competition.upper()} {task.replace('_', ' ')} "
-            "model is currently unavailable."
-        )
-
-    return artifact
-
-
-def get_task_data(competition: str, task: str) -> pd.DataFrame:
-    competition = normalize_competition(competition)
-    return task_datasets.get(competition, {}).get(
-        task, pd.DataFrame()
-    )
 
 
 def get_features(artifact: dict) -> list[str]:
@@ -412,47 +458,52 @@ def run_regression(
 # ============================================================
 
 def options_for(competition: str) -> dict:
-    frames = [
-        get_task_data(competition, task)
-        for task in TASKS
-    ]
-    frames = [frame for frame in frames if not frame.empty]
-
-    combined = (
-        pd.concat(frames, ignore_index=True, sort=False)
-        if frames else pd.DataFrame()
-    )
-
-    def unique(column: str) -> list[str]:
-        if column not in combined.columns:
-            return []
-
-        values = (
-            combined[column]
-            .dropna()
-            .astype(str)
-            .str.strip()
+    """Build dropdown values while loading only one dataset at a time."""
+    collected: dict[str, set[str]] = {
+        column: set()
+        for column in (
+            "team_1", "team_2", "batting_team", "opponent",
+            "season", "venue", "city", "batter", "bowler",
         )
+    }
 
-        return sorted({
-            value for value in values
-            if value and value.lower() != "nan"
-        })
+    for task in TASKS:
+        df = get_task_data(competition, task)
 
-    teams = set(unique("team_1"))
-    teams.update(unique("team_2"))
-    teams.update(unique("batting_team"))
-    teams.update(unique("opponent"))
+        for column in collected:
+            if column not in df.columns:
+                continue
+
+            values = (
+                df[column]
+                .dropna()
+                .astype(str)
+                .str.strip()
+            )
+            collected[column].update(
+                value for value in values
+                if value and value.lower() != "nan"
+            )
+
+        # Do not keep references to prior task frames in this function.
+        del df
+
+    teams = (
+        collected["team_1"]
+        | collected["team_2"]
+        | collected["batting_team"]
+        | collected["opponent"]
+    )
 
     return {
         "success": True,
         "competition": competition.upper(),
         "teams": sorted(teams),
-        "seasons": unique("season"),
-        "venues": unique("venue"),
-        "cities": unique("city"),
-        "batters": unique("batter"),
-        "bowlers": unique("bowler"),
+        "seasons": sorted(collected["season"]),
+        "venues": sorted(collected["venue"]),
+        "cities": sorted(collected["city"]),
+        "batters": sorted(collected["batter"]),
+        "bowlers": sorted(collected["bowler"]),
         "toss_decisions": ["bat", "field"],
         "innings": ["1", "2"],
     }
@@ -838,40 +889,35 @@ def home():
 
 @app.route("/api/health", methods=["GET"])
 def health():
-    loaded = {
-        competition.upper(): list(task_models.keys())
-        for competition, task_models in models.items()
-    }
+    available = available_model_count()
+    loaded: dict[str, list[str]] = {}
 
-    total = sum(len(items) for items in loaded.values())
+    for (competition, task) in models.keys():
+        loaded.setdefault(competition.upper(), []).append(task)
 
     return jsonify({
-        "status": "running" if total == 16 else "degraded",
+        "status": "running" if available == 16 else "degraded",
         "application": "WICKET-IQ",
         "competitions": list(COMPETITIONS),
         "loaded_models": loaded,
-        "total_models": total,
+        "total_models": available,
         "expected_models": 16,
+        "loaded_model_count": len(models),
     })
 
 
 @app.route("/api/models", methods=["GET"])
 def model_status():
-    return jsonify({
-        competition.upper(): {
-            task: task in models.get(competition, {})
-            for task in TASKS
-        }
-        for competition in COMPETITIONS_LOWER
-    })
+    return jsonify(available_model_status())
 
 
 @app.route("/api/competitions", methods=["GET"])
 def competitions():
+    status = available_model_status()
     return jsonify([
         competition.upper()
         for competition in COMPETITIONS_LOWER
-        if models.get(competition)
+        if any(status[competition.upper()].values())
     ])
 
 
